@@ -28,6 +28,8 @@ The signed debug APK (suitable for `adb install -r`) is written to:
 
 Release builds are `debuggable` for bring-up: inspect internal storage with `adb shell run-as com.b3port.burnout3`. Native output goes to logcat tag **`b3native`** (stdout/stderr are redirected at startup).
 
+On Mali GPUs, SDL 3.4's Vulkan backend opts out of optional device features (`depthClamp`, clip distance, `drawIndirectFirstInstance`, sampler anisotropy) so `SDL_CreateGPUDevice` can succeed; use `adb logcat -s b3native SDL` and SDL category `GPU` for verbose driver selection.
+
 ```bash
 adb logcat -s b3native SDL
 ```
