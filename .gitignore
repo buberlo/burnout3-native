@@ -1,4 +1,5 @@
 build/
+ext/SDL3-3.4.2/
 __pycache__/
 # The game's disc files for b3view/b3replay (copy the disc's contents here); never committed.
 data/game

@@ -28,8 +28,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#else
+#elif !defined(__ANDROID__)
 #include <execinfo.h>
+#endif
+#ifndef _WIN32
 #include <pthread.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -103,11 +105,19 @@ inline void crash_report(const char* what) {
     }
     if (g_crash_flush) g_crash_flush();
     _exit(4);
+#elif defined(__ANDROID__)
+    if (!*named) {
+        std::fflush(stdout);
+        const std::string os_name = b3port::this_thread_name();
+        std::fprintf(stdout, "crash: thread %llu's own name: \"%s\"\n", tid, os_name.empty() ? "none" : os_name.c_str());
+    }
+    if (g_crash_flush) g_crash_flush();
+    _exit(4);
 #else
     void* bt[64];
     const int n = backtrace(bt, 64);
     backtrace_symbols_fd(bt, n, 1);
-    if (!*named) {   // after the frames: this allocates
+    if (!*named) {
         std::fflush(stdout);
         const std::string os_name = b3port::this_thread_name();
         std::fprintf(stdout, "crash: thread %llu's own name: \"%s\"\n", tid, os_name.empty() ? "none" : os_name.c_str());

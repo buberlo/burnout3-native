@@ -33,8 +33,33 @@
 #include "b3gfx/scene_depth.h"
 #include "b3gfx/upload_batch.h"   // uploadbatch
 #include "b3gfx/driver_order.h"   // d3d12
+
+#if defined(__ANDROID__)
+namespace {
+bool motion_displacement(const b3gfx::FrameParams::Motion& m) {
+    const float c2 = m.cam[0] * m.cam[0] + m.cam[1] * m.cam[1] + m.cam[2] * m.cam[2];
+    if (c2 > 1e-10f) return true;
+    for (int k = 0; k < m.boxes; ++k) {
+        const float v2 = m.box[k].move[0] * m.box[k].move[0] + m.box[k].move[1] * m.box[k].move[1] + m.box[k].move[2] * m.box[k].move[2];
+        if (v2 > 1e-10f) return true;
+    }
+    static constexpr float id[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    auto rot_delta = [](const float* r) {
+        float d = 0;
+        for (int i = 0; i < 9; ++i) d += std::fabs(r[i] - id[i]);
+        return d;
+    };
+    return rot_delta(m.rot_m) > 1e-5f || rot_delta(m.rot_p) > 1e-5f;
+}
+}  // namespace
+#endif
 #include "far_bins.h"   // nightdist: the night far tier's screen batches
 #include "shaders_gen.h"
+
+#if defined(__ANDROID__)
+#include "b3port/android_gpu_prof.h"
+#include "b3port/android_vblank_prof.h"
+#endif
 
 // perf3 (include/b3gfx/perf.h): frame timing capture. The SDL_GPU calls that matter are wrapped here, so a pass, a draw, a
 // submit and the waits are counted / timed (B3_PERF_LOG; off: a plain bool test) without touching the code around them.
@@ -379,6 +404,22 @@ struct CarFragmentUniforms { float env_colour[4], mode[4], to_sun[4], sun_colour
 constexpr float kBloomSoft = 0.6f;
 constexpr float kUpscaleSharpen = 0.35f;   // 1.1 UPSCALING Sharp: post.frag sharp_upscale amount
 constexpr SDL_GPUTextureFormat kSceneFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+
+#if defined(__ANDROID__)
+static void b3gfx_android_verbose_sdl_logs() {
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_VERBOSE);
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_VERBOSE);
+}
+
+static void b3gfx_log_sdl_gpu_drivers() {
+    const int n = SDL_GetNumGPUDrivers();
+    std::fprintf(stderr, "b3native: SDL_GetNumGPUDrivers=%d\n", n);
+    for (int i = 0; i < n; ++i) {
+        const char* d = SDL_GetGPUDriver(i);
+        std::fprintf(stderr, "b3native: SDL_GetGPUDriver(%d)=%s\n", i, d ? d : "(null)");
+    }
+}
+#endif
 constexpr int kMaxTextureSide = 16384;   // create_texture: the largest image side taken
 
 // perf4 (supersampling's budget): the device-local memory of the Vulkan device SDL picked (MB; 0: not known). SDL_GPU does not
@@ -565,21 +606,38 @@ public:
 #if defined(_WIN32)
             SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, true);   // d3d12: shaders_gen.h kDxil
 #endif
-            // rainfreeze (issue #22): $B3_GPU_DEBUG=1 turns SDL's debug mode on (Vulkan: the Khronos validation layer when it
-            // is installed, its messages in the log), to name an invalid use a driver punishes with a device loss
             const bool gpu_debug = opt.debug || [] { const char* e = std::getenv("B3_GPU_DEBUG"); return e && *e == '1'; }();
             if (gpu_debug && !opt.debug) SDL_Log("b3gfx: B3_GPU_DEBUG=1: the GPU device in its debug mode (validation layers when installed)");
             SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, gpu_debug);
             gpu_debug_ = gpu_debug;
+#if defined(__ANDROID__)
+            b3gfx_android_verbose_sdl_logs();
+            SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_VERBOSE_BOOLEAN, true);
+            SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+            SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+            SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+            SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+            gpu_sampler_anisotropy_ = false;
+#endif
             if (!name.empty()) SDL_SetStringProperty(p, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, name.c_str());
             step("SDL_CreateGPUDevice");
+#if defined(__ANDROID__)
+            b3gfx_log_sdl_gpu_drivers();
+            if (!name.empty()) {
+                const bool ok = SDL_GPUSupportsProperties(p);
+                std::fprintf(stderr, "b3native: SDL_GPUSupportsProperties(%s)=%d (%s)\n", name.c_str(), ok ? 1 : 0, SDL_GetError());
+            }
+#endif
             SDL_GPUDevice* d = SDL_CreateGPUDeviceWithProperties(p);
+            if (!d) std::fprintf(stderr, "b3native: SDL_CreateGPUDeviceWithProperties failed (%s)\n", SDL_GetError());
             SDL_DestroyProperties(p);
             return d;
         };
         // d3d12: exactly the driver asked for ("": SDL's choice); Device::create tries the GRAPHICS API's drivers in order
         dev_ = create(opt.driver);
         if (!dev_) return fail(err, "SDL_CreateGPUDevice");
+        if (const char* drv = SDL_GetGPUDeviceDriver(dev_))
+            SDL_Log("b3gfx: GPU driver %s", drv);
         d3d12_ = SDL_GetGPUDeviceDriver(dev_) && std::strcmp(SDL_GetGPUDeviceDriver(dev_), "direct3d12") == 0;   // gh29
         vulkan_ = SDL_GetGPUDeviceDriver(dev_) && std::strcmp(SDL_GetGPUDeviceDriver(dev_), "vulkan") == 0;       // gh32
         // scenedepth: $B3_SCENE_DEPTH, else pc_settings scene_depth, else the backend's default
@@ -606,13 +664,51 @@ public:
         depth_format_ = SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D,
                                                      SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)
                             ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT : SDL_GPU_TEXTUREFORMAT_D24_UNORM;
-        // MSAA: the largest supported count <= requested, for both the swapchain and offscreen formats.
+        scene_fmt_ = kSceneFormat;
+        if (!SDL_GPUTextureSupportsFormat(dev_, kSceneFormat, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET))
+            scene_fmt_ = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        SDL_Log("b3gfx: depth %s scene color %s swap %u", depth_format_ == SDL_GPU_TEXTUREFORMAT_D32_FLOAT ? "D32" : "D24",
+                scene_fmt_ == kSceneFormat ? "RGBA16F" : "RGBA8", unsigned(swap_format_));
+#if defined(__ANDROID__)
+        bloom_fmt_ = SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D,
+                                                    SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)
+                         ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
+                         : scene_fmt_;
+        android_bloom_fast_ = bloom_fmt_ != scene_fmt_;
+        SDL_Log("b3gfx: Android bloom buffers %s fast_downsample=%d", bloom_fmt_ == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM ? "RGBA8" : "scene",
+                android_bloom_fast_ ? 1 : 0);
+        android_motion_ma_fmt_ =
+            SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)
+                ? SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT
+                : scene_fmt_;
+        android_env_depth_fmt_ = SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTURETYPE_2D,
+                                                              SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)
+                                     ? SDL_GPU_TEXTUREFORMAT_D16_UNORM
+                                     : depth_format_;
+        android_env_color_fmt_ =
+            SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT, SDL_GPU_TEXTURETYPE_2D,
+                                         SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)
+                ? SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT
+                : SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D,
+                                               SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)
+                      ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
+                      : scene_fmt_;
+        android_depth_sample_ok_ = SDL_GPUTextureSupportsFormat(dev_, depth_format_, SDL_GPU_TEXTURETYPE_2D,
+                                                                SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        SDL_Log("b3gfx: Android motion accum %s env color %s env depth %s scene depth sample %d scene %s",
+                android_motion_ma_fmt_ == SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT ? "R11G11B10" : "scene",
+                android_env_color_fmt_ == SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT   ? "R11G11B10"
+                : android_env_color_fmt_ == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM ? "RGBA8"
+                                                                                  : "scene",
+                android_env_depth_fmt_ == SDL_GPU_TEXTUREFORMAT_D16_UNORM ? "D16" : "default", android_depth_sample_ok_ ? 1 : 0,
+                scene_fmt_ == kSceneFormat ? "RGBA16F" : "RGBA8");
+#endif
         msaa_ = 1;
         for (int s : {8, 4, 2}) {
             if (s > opt.msaa) continue;
             const SDL_GPUSampleCount sc = sample_count(s);
             if ((!window_ || SDL_GPUTextureSupportsSampleCount(dev_, swap_format_, sc)) &&
-                SDL_GPUTextureSupportsSampleCount(dev_, kSceneFormat, sc) &&
+                SDL_GPUTextureSupportsSampleCount(dev_, scene_fmt_, sc) &&
                 SDL_GPUTextureSupportsSampleCount(dev_, depth_format_, sc)) { msaa_ = s; break; }
         }
         // scenedepth: its target at the scene's sample count (else the pre-pass, as off)
@@ -646,8 +742,11 @@ public:
         si.mipmap_mode = opt.point || opt.mip_nearest ? SDL_GPU_SAMPLERMIPMAPMODE_NEAREST : SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
         si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
         si.max_lod = 1000.0f;
-        si.enable_anisotropy = opt.anisotropy > 1.0f;
-        si.max_anisotropy = opt.anisotropy;
+        {
+            float aniso = std::min(std::max(opt.anisotropy, 1.0f), 4.0f);
+            si.enable_anisotropy = gpu_sampler_anisotropy_ && aniso > 1.0f;
+            si.max_anisotropy = si.enable_anisotropy ? aniso : 1.0f;
+        }
         sampler_ = SDL_CreateGPUSampler(dev_, &si);
         if (!sampler_) return fail(err, "SDL_CreateGPUSampler");
         SDL_GPUSamplerCreateInfo ci{};
@@ -693,7 +792,7 @@ public:
         warm_pipelines();
         // d3d12: a driver that makes a device but not the track's own pipeline (an old, broken Vulkan driver) fails here,
         // so Device::create tries the next GRAPHICS API (D3D12) instead of a window with nothing in it
-        if (!pipeline(kSceneFormat, Blend::kOpaque, false)) return fail(err, "the first pipelines (the track's opaque pipeline)");
+        if (!pipeline(scene_fmt_, Blend::kOpaque, false)) return fail(err, "the first pipelines (the track's opaque pipeline)");
         // test aid: B3GFX_FAIL_DRIVER=<driver> fails the start-up of that driver here, after its device, window claim,
         // shaders and pipelines exist (Device::create's destroy-and-retry path, run on a working PC)
         if (const char* f = SDL_getenv("B3GFX_FAIL_DRIVER"); f && *f && opt.driver == f) return fail(err, "B3GFX_FAIL_DRIVER (test aid)");
@@ -710,11 +809,11 @@ public:
         if (const char* e = std::getenv("B3_PIPELINE_WARM"); e && e[0] == '0') return;
         const Uint64 t0 = SDL_GetTicksNS();
         for (Blend b : {Blend::kOpaque, Blend::kAlphaTest, Blend::kAlpha})
-            for (bool cull : {false, true}) pipeline(kSceneFormat, b, cull);
-        for (bool cull : {false, true}) pipeline(kSceneFormat, Blend::kAlpha, cull, false, true);   // the post-fog stage (Z written)
-        for (bool cull : {false, true}) pipeline(kSceneFormat, Blend::kAlpha, cull, false, false, nullptr, true);   // whitesky: the clouds
-        for (bool cull : {false, true}) pipeline(kSceneFormat, Blend::kAlpha, cull, false, false, nullptr, false, true);   // nightcover: depth only
-        pipeline(kSceneFormat, Blend::kOpaque, false, true);   // cars
+            for (bool cull : {false, true}) pipeline(scene_fmt_, b, cull);
+        for (bool cull : {false, true}) pipeline(scene_fmt_, Blend::kAlpha, cull, false, true);   // the post-fog stage (Z written)
+        for (bool cull : {false, true}) pipeline(scene_fmt_, Blend::kAlpha, cull, false, false, nullptr, true);   // whitesky: the clouds
+        for (bool cull : {false, true}) pipeline(scene_fmt_, Blend::kAlpha, cull, false, false, nullptr, false, true);   // nightcover: depth only
+        pipeline(scene_fmt_, Blend::kOpaque, false, true);   // cars
         for (int m = 0; m < 3; ++m) effect_pipeline(m);
         line_pipeline();
         clamp_pipeline();
@@ -727,7 +826,7 @@ public:
         post_pipeline(true, false);
         post_pipeline(true, true);
         if (std::getenv("B3_BLOOM_LEAN") && post_lean_fs_) post_pipeline(false, false, true);
-        if (!spec_pipe_) spec_pipe_ = fullscreen_pipeline(kSceneFormat, true);
+        if (!spec_pipe_) spec_pipe_ = fullscreen_pipeline(scene_fmt_, true);
         // nightlights (§17.2): night mode's grade, beams, pools and fixtures, and the depth pre-pass they read (the depth
         // of field's, drawn every night frame: so made here too, not at the first night frame)
         night_pipeline(false);
@@ -901,7 +1000,18 @@ public:
             if (SDL_WindowSupportsGPUPresentMode(dev_, window_, SDL_GPU_PRESENTMODE_IMMEDIATE)) mode = SDL_GPU_PRESENTMODE_IMMEDIATE;
             else if (SDL_WindowSupportsGPUPresentMode(dev_, window_, SDL_GPU_PRESENTMODE_MAILBOX)) mode = SDL_GPU_PRESENTMODE_MAILBOX;
         }
-        if (!SDL_SetGPUSwapchainParameters(dev_, window_, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode)) return false;
+        auto set_comp = [&](SDL_GPUSwapchainComposition comp) {
+            return SDL_SetGPUSwapchainParameters(dev_, window_, comp, mode);
+        };
+        if (!set_comp(SDL_GPU_SWAPCHAINCOMPOSITION_SDR) && !set_comp(SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR)) {
+            if (want != PresentMode::kVsync) {
+                mode = SDL_GPU_PRESENTMODE_VSYNC;
+                if (!set_comp(SDL_GPU_SWAPCHAINCOMPOSITION_SDR) && !set_comp(SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR))
+                    return false;
+            } else {
+                return false;
+            }
+        }
         present_ = mode == SDL_GPU_PRESENTMODE_IMMEDIATE ? "immediate" : mode == SDL_GPU_PRESENTMODE_MAILBOX ? "mailbox" : "vsync";
         return true;
     }
@@ -1649,7 +1759,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = night_pipe_[sky ? 1 : 0];
         if (p || !night_fs_) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         ct.blend_state.color_write_mask = SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
         ct.blend_state.enable_color_write_mask = true;
         SDL_GPUGraphicsPipelineCreateInfo pi{};
@@ -1686,7 +1796,7 @@ private:
     SDL_GPUGraphicsPipeline* beam_pipeline() {
         if (beam_pipe_ || !beam_fs_) return beam_pipe_;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         restore_blend(ct);
         SDL_GPUGraphicsPipelineCreateInfo pi{};
         pi.vertex_shader = fsq_vs_;
@@ -1717,7 +1827,7 @@ private:
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_USHORT2, 36},
         };
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         restore_blend(ct);
         SDL_GPUGraphicsPipelineCreateInfo pi{};
         pi.vertex_shader = vs_;
@@ -1753,7 +1863,7 @@ private:
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_USHORT2, 36},
         };
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         restore_blend(ct);
         SDL_GPUGraphicsPipelineCreateInfo pi{};
         pi.vertex_shader = vs_;
@@ -2356,7 +2466,7 @@ private:
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_USHORT2, 36},
         };
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         ct.blend_state.enable_blend = true;
         ct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
         ct.blend_state.dst_color_blendfactor = mode % 3 == 0 ? SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA
@@ -2423,7 +2533,7 @@ private:
     SDL_GPUGraphicsPipeline* clamp_pipeline() {
         if (!clamp_pipe_) {
             SDL_GPUColorTargetDescription ct{};
-            ct.format = kSceneFormat;
+            ct.format = scene_fmt_;
             ct.blend_state.enable_blend = true;
             ct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
             ct.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
@@ -2460,7 +2570,7 @@ private:
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_USHORT2, 36},
         };
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         ct.blend_state.enable_blend = true;
         ct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
         ct.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
@@ -2513,7 +2623,7 @@ private:
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_USHORT2, 36},
         };
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         auto& bs = ct.blend_state;
         bs.enable_blend = true;
         const SDL_GPUBlendFactor cf = c == 1 ? SDL_GPU_BLENDFACTOR_DST_ALPHA : SDL_GPU_BLENDFACTOR_SRC_ALPHA;
@@ -2614,7 +2724,7 @@ private:
     SDL_GPUGraphicsPipeline* sun_pipeline() {
         if (sun_pipe_) return sun_pipe_;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         auto& bs = ct.blend_state;
         bs.enable_blend = true;
         bs.src_color_blendfactor = bs.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
@@ -2737,7 +2847,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = blur_pipe_[composite ? 1 : 0];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (composite) {
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -2823,6 +2933,7 @@ private:
         return tex;
     }
     bool ensure_buf(Targets::Buf& b, std::uint32_t w, std::uint32_t h, const char* name = nullptr, SDL_GPUTextureFormat fmt = kSceneFormat) {
+        if (fmt == kSceneFormat && scene_fmt_ != kSceneFormat) fmt = scene_fmt_;
         w = std::max<std::uint32_t>(1, w);
         h = std::max<std::uint32_t>(1, h);
         if (b.t && b.w == w && b.h == h) return true;
@@ -2872,6 +2983,9 @@ private:
     // place; its strips are ordered so each reads pixels it has not written yet [L]) [G that ping-pong is equal]. Its
     // buffer: the GS's half size (game quality) or the output size (PC). Returns the buffer with the result.
     SDL_GPUTexture* zoom_blur_chain(SDL_GPUCommandBuffer* cmd, Targets& t, const FrameParams& fp, const ZoomBlur& z) {
+#if defined(__ANDROID__)
+        const std::uint64_t post_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         std::uint32_t w = t.w, h = t.h;
         if (fp.post_game) game_size(t, 2, w, h);
         if (!ensure_buf(t.zb[0], w, h, "t.zb[0]") || !ensure_buf(t.zb[1], w, h, "t.zb[1]")) return nullptr;
@@ -2893,6 +3007,9 @@ private:
             SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
             SDL_EndGPURenderPass(rp);
         }
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::add_post(b3port::android_vblank_prof::delta_ns(post_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
         return t.zb[1].t;
     }
 
@@ -2905,7 +3022,7 @@ private:
         if (p) return p;
         if (one_draw) composite = false;   // no blend state: the shader adds the glow itself
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (composite) {   // CopyToScreen: Cs + Cd on RGB (ALPHA 0x29 FIX 0x80), frame alpha kept
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -2936,6 +3053,39 @@ private:
         if (!p) SDL_Log("b3gfx: bloom pipeline: %s", SDL_GetError());
         return p;
     }
+    SDL_GPUGraphicsPipeline* bloom_post_pipeline() {
+        if (bloom_post_pipe_) return bloom_post_pipe_;
+        SDL_GPUColorTargetDescription ct{};
+        ct.format = bloom_fmt_;
+        SDL_GPUGraphicsPipelineCreateInfo pi{};
+        pi.vertex_shader = fsq_vs_;
+        pi.fragment_shader = post_fs_;
+        pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        pi.target_info.color_target_descriptions = &ct;
+        pi.target_info.num_color_targets = 1;
+        bloom_post_pipe_ = SDL_CreateGPUGraphicsPipeline(dev_, &pi);
+        return bloom_post_pipe_;
+    }
+#if defined(__ANDROID__)
+    SDL_GPUGraphicsPipeline* android_upscale_swap_pipeline() {
+        if (android_upscale_swap_pipe_) return android_upscale_swap_pipe_;
+        if (!window_ || swap_format_ == SDL_GPU_TEXTUREFORMAT_INVALID) return nullptr;
+        SDL_GPUColorTargetDescription ct{};
+        ct.format = swap_format_;
+        SDL_GPUGraphicsPipelineCreateInfo pi{};
+        pi.vertex_shader = fsq_vs_;
+        pi.fragment_shader = post_fs_;
+        pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        pi.target_info.color_target_descriptions = &ct;
+        pi.target_info.num_color_targets = 1;
+        android_upscale_swap_pipe_ = SDL_CreateGPUGraphicsPipeline(dev_, &pi);
+        return android_upscale_swap_pipe_;
+    }
+#endif
     // screenshot_begin: the window's targets that `t` (an offscreen set) stands for this frame (nullptr: none)
     Targets* window_twin(const Targets& t) {
         if (&t == &off_targets_) return &win_targets_;
@@ -2945,13 +3095,24 @@ private:
         return nullptr;
     }
     SDL_GPUTexture* bloom_chain(SDL_GPUCommandBuffer* cmd, Targets& t, const FrameParams& fp, SDL_GPUTexture* src) {
+#if defined(__ANDROID__)
+        const std::uint64_t bloom_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         const auto& bl = fp.bloom;
         std::uint32_t hw, hh, qw, qh;
         game_size(t, 2, hw, hh);
         game_size(t, 4, qw, qh);
-        if (!ensure_buf(t.bh, hw, hh, "t.bh") || !ensure_buf(t.bq[0], qw, qh, "t.bq[0]") || !ensure_buf(t.bq[1], qw, qh, "t.bq[1]")) return nullptr;
+        const bool fast_bloom = android_bloom_fast_ && !fp.post_game;
+        const SDL_GPUTextureFormat bf = bloom_fmt_;
+        if (fast_bloom) {
+            if (!ensure_buf(t.bq[0], qw, qh, "t.bq[0]", bf) || !ensure_buf(t.bq[1], qw, qh, "t.bq[1]", bf)) return nullptr;
+        } else {
+            if (!ensure_buf(t.bh, hw, hh, "t.bh", bf) || !ensure_buf(t.bq[0], qw, qh, "t.bq[0]", bf) ||
+                !ensure_buf(t.bq[1], qw, qh, "t.bq[1]", bf))
+                return nullptr;
+        }
         if (t.bp[0].w != qw || t.bp[0].h != qh || bl.restart) t.bp_valid = false;
-        if (!ensure_buf(t.bp[0], qw, qh, "t.bp[0]") || !ensure_buf(t.bp[1], qw, qh, "t.bp[1]")) return nullptr;
+        if (!ensure_buf(t.bp[0], qw, qh, "t.bp[0]", bf) || !ensure_buf(t.bp[1], qw, qh, "t.bp[1]", bf)) return nullptr;
         if (shot_seed_ && !t.bp_valid && !bl.restart) {   // screenshot_begin: P from the window's (the frame on screen)
             const Targets* wt = window_twin(t);
             if (wt && wt->bp_valid && wt->bp[wt->bp_cur].t && wt->bp[wt->bp_cur].w == qw && wt->bp[wt->bp_cur].h == qh) {
@@ -2963,22 +3124,36 @@ private:
                 }
             }
         }
-        SDL_GPUGraphicsPipeline* p = post_pipeline(false);
+        SDL_GPUGraphicsPipeline* p = bloom_fmt_ == scene_fmt_ ? post_pipeline(false) : bloom_post_pipeline();
         if (!p) return nullptr;
         const float hx = 1.0f / float(hw), hy = 1.0f / float(hh), qx = 1.0f / float(qw), qy = 1.0f / float(qh);
-        // FirstDownsample: game: the H texel's 2 x 2 GS frame pixels (bilinear taps at their centres); PC: n x n taps,
-        // n = the output pixels per H texel (at most 8)
-        const int n = fp.post_game ? 2 : std::clamp(int(std::ceil(float(t.h) / float(hh))), 2, 8);
-        PostUniforms u{{0, float(n), 0, 0}, {bl.c, bl.k1, bl.k2, bl.k3}, {hx, hy, 1.0f / float(t.w), 1.0f / float(t.h)}};
-        post_pass(cmd, p, t.bh.t, src, nullptr, &u, sizeof u, effect_sampler_);
-        u = {{1, 0, 0, 0}, {0, 0, 0, 0}, {qx, qy, hx, hy}};   // SecondDownsample: one bilinear tap = the 2 x 2 average
-        post_pass(cmd, p, t.bq[0].t, t.bh.t, nullptr, &u, sizeof u, effect_sampler_);
-        static const float kOff[4][2] = {{1.5f, 0}, {-1.5f, 0}, {0, 1.5f}, {0, -1.5f}};   // Blur's four passes
+        const int n = fp.post_game ? 2 : (fast_bloom ? 2 : std::clamp(int(std::ceil(float(t.w) / float(hw))), 2, 8));
+        PostUniforms u{{0, float(n), 0, 0}, {bl.c, bl.k1, bl.k2, bl.k3},
+                     {fast_bloom ? qx : hx, fast_bloom ? qy : hy, 1.0f / float(t.w), 1.0f / float(t.h)}};
+        if (fast_bloom)
+            post_pass(cmd, p, t.bq[0].t, src, nullptr, &u, sizeof u, effect_sampler_);
+        else {
+            post_pass(cmd, p, t.bh.t, src, nullptr, &u, sizeof u, effect_sampler_);
+            u = {{1, 0, 0, 0}, {0, 0, 0, 0}, {qx, qy, hx, hy}};
+            post_pass(cmd, p, t.bq[0].t, t.bh.t, nullptr, &u, sizeof u, effect_sampler_);
+        }
+        static const float kOff[4][2] = {{1.5f, 0}, {-1.5f, 0}, {0, 1.5f}, {0, -1.5f}};
+#if defined(__ANDROID__)
+        const int blur_passes = fast_bloom ? 1 : 4;
+        for (int k = 0; k < blur_passes; ++k) {
+            const int i = fast_bloom ? 0 : k;
+#else
         for (int k = 0; k < 4; ++k) {
-            u = {{2, 0, 0, 0}, {kOff[k][0], kOff[k][1], 0, 0}, {qx, qy, qx, qy}};
+            const int i = k;
+#endif
+            u = {{2, 0, 0, 0}, {kOff[i][0], kOff[i][1], 0, 0}, {qx, qy, qx, qy}};
             post_pass(cmd, p, t.bq[(k + 1) & 1].t, t.bq[k & 1].t, nullptr, &u, sizeof u, effect_sampler_);
         }
-        SDL_GPUTexture* q = t.bq[0].t;   // after four passes the result is back in bq[0]
+#if defined(__ANDROID__)
+        SDL_GPUTexture* q = t.bq[blur_passes & 1].t;
+#else
+        SDL_GPUTexture* q = t.bq[0].t;
+#endif
         // Blend: over `renders` renders of this Q, P keep^n and Q (1 - keep^n) / (1 - keep); none yet: P = that sum alone
         const float n_r = std::max(0.0f, bl.renders);
         if (!t.bp_valid || n_r > 0 || bl.mode != 0) {
@@ -2994,6 +3169,9 @@ private:
             t.bp_cur = dst;
             t.bp_valid = true;
         }
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::add_bloom(b3port::android_vblank_prof::delta_ns(bloom_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
         return t.bp[t.bp_cur].t;
     }
 
@@ -3064,7 +3242,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = dof_pipe_[composite ? 1 : 0];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (composite) {
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -3601,7 +3779,7 @@ private:
     // The receivers' pipelines: pipeline()'s track variants with mesh.frag's SUN_SHADOW variant (blend 0..2, x 2 culled)
     SDL_GPUGraphicsPipeline* recv_pipeline(Blend blend, bool cull) {
         SDL_GPUGraphicsPipeline*& p = sh_recv_pipe_[int(blend) + (cull ? 3 : 0)];
-        if (!p) p = pipeline(kSceneFormat, blend, cull, false, false, sh_recv_fs_);
+        if (!p) p = pipeline(scene_fmt_, blend, cull, false, false, sh_recv_fs_);
         return p;
     }
 
@@ -3623,7 +3801,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = ao_pipe_[k];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (k > 0) {
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -3704,7 +3882,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = haze_pipe_[k];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (k > 0) {
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -3849,7 +4027,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = rr_pipe_[k];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (k > 0) {
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -4044,7 +4222,7 @@ private:
             return nullptr;
         }
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         restore_blend(ct);
         SDL_GPUGraphicsPipelineCreateInfo pi{};
         pi.vertex_shader = fsq_vs_;
@@ -4070,7 +4248,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = motion_pipe_[k];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         auto& bs = ct.blend_state;
         if (k == 1) {   // A = mix(A, this frame's gather, 1 / (frames + 1))
             bs.enable_blend = true;
@@ -4221,6 +4399,13 @@ private:
     bool motion_window(const Targets& t) const { return &t == &win_targets_ || &t == &scaled_win_; }
     static int motion_frames(const FrameParams& fp) { return std::clamp(fp.motion.frames, 1, 64); }
     SDL_GPUTexture* motion_chain(SDL_GPUCommandBuffer* cmd, Targets& t, const FrameParams& fp, std::uint64_t sig) {
+#if defined(__ANDROID__)
+        const std::uint64_t motion_t0 = b3port::android_vblank_prof::mono_ns();
+        if (!motion_displacement(fp.motion)) {
+            b3port::android_gpu_prof::add_motion(b3port::android_vblank_prof::delta_ns(motion_t0, b3port::android_vblank_prof::mono_ns()));
+            return nullptr;
+        }
+#endif
         SDL_GPUGraphicsPipeline* pv = motion_pipeline(0);
         SDL_GPUGraphicsPipeline* pa = motion_pipeline(1);
         MotionUniforms u;
@@ -4231,7 +4416,12 @@ private:
             t.ma_frames = 0;
             t.ma_sig = sig;
         }
-        if (t.ma_frames >= frames) return t.ma.t;   // converged: A as it is
+        if (t.ma_frames >= frames) {
+#if defined(__ANDROID__)
+            b3port::android_gpu_prof::add_motion(b3port::android_vblank_prof::delta_ns(motion_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
+            return t.ma.t;
+        }
         SDL_GPUTexture* src = msaa_ > 1 ? t.scene_resolve : t.scene;
         // the streaks (V), the tile max (V -> Tm), the neighbour max (Tm -> Tn)
         const struct { int mode; SDL_GPUTexture *dst, *in1, *in2; } prep[3] = {
@@ -4271,6 +4461,9 @@ private:
             SDL_EndGPURenderPass(rp);
             ++t.ma_frames;
         } while (!window && t.ma_frames < frames);
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::add_motion(b3port::android_vblank_prof::delta_ns(motion_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
         return t.ma.t;
     }
 
@@ -4283,7 +4476,7 @@ private:
         ti.layer_count_or_depth = 1;
         ti.num_levels = 1;
         ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
-        ti.format = kSceneFormat;
+        ti.format = scene_fmt_;
         ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
         t.bloom_src = create_named(ti, "t.bloom_src");
         return t.bloom_src != nullptr;
@@ -4305,17 +4498,20 @@ private:
         ti.layer_count_or_depth = 1;
         ti.num_levels = 1;
         ti.sample_count = sample_count(msaa_);
-        ti.format = kSceneFormat;
+        ti.format = scene_fmt_;
         ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | (msaa_ > 1 ? 0 : SDL_GPU_TEXTUREUSAGE_SAMPLER);
         t.scene = create_named(ti, "t.scene");
         if (!t.scene) return false;
         ti.format = depth_format_;
         ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+#if defined(__ANDROID__)
+        if (msaa_ == 1 && android_depth_sample_ok_) ti.usage |= SDL_GPU_TEXTUREUSAGE_SAMPLER;
+#endif
         t.depth = create_named(ti, "t.depth");
         if (!t.depth) return false;
         ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
         if (msaa_ > 1) {
-            ti.format = kSceneFormat;
+            ti.format = scene_fmt_;
             ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
             t.scene_resolve = create_named(ti, "t.scene_resolve");
             if (!t.scene_resolve) return false;
@@ -4348,14 +4544,14 @@ private:
         const bool recv = sh_live_ && !occ && !dof && !cover && !rmask && !env_face_ && shading == Shading::kTrack && !it.effect && !it.overlay &&
                           !it.post_fog && !is_line(it) && it.track_type != 2;
         SDL_GPUGraphicsPipeline* p = rmask ? rr_mask_pipeline(game && it.cull)   // roadrefl: the road mask's redraw
-                                   : cover ? pipeline(kSceneFormat, Blend::kAlpha, game && it.cull, false, false, nullptr, false, true)
+                                   : cover ? pipeline(scene_fmt_, Blend::kAlpha, game && it.cull, false, false, nullptr, false, true)
                                    : dof ? dof_depth_pipeline(game && it.cull ? 1 : 0)
                                    : recv ? recv_pipeline(it.blend, it.cull)
                                    : occ ? occ_pipeline(game && it.cull)
                                    : it.overlay ? overlay_pipeline(it.gs_alpha | (it.alpha_only ? 0x100 : 0) | (it.overlay_blend ? 0 : 0x200) |
                                                                    (it.overlay_ztest ? 0x400 : 0) | (it.overlay_zwrite ? 0x800 : 0))
                                    : it.effect ? effect_pipeline(effect_mode(it.gs_alpha) + (mark ? 3 : 0))
-                                   : is_line(it) ? line_pipeline() : pipeline(kSceneFormat, it.blend, game && it.cull, false, it.post_fog, nullptr, keeps_frame_alpha(it));
+                                   : is_line(it) ? line_pipeline() : pipeline(scene_fmt_, it.blend, game && it.cull, false, it.post_fog, nullptr, keeps_frame_alpha(it));
         if (!p) return;
         // scenedepth: the draws the scene depth is made of, as the depth pre-pass draws them (dof_depth_pass): not the 2D,
         // the effects, the sky, or a blended track draw (other than the post-fog stage's, or night_solid's)
@@ -4513,7 +4709,7 @@ private:
 
     void draw_car(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, const FrameParams& fp, const DrawItem& it,
                   SDL_GPUGraphicsPipeline*& bound, BufferId& bound_vb, BufferId& bound_ib, bool dof = false) {
-        SDL_GPUGraphicsPipeline* p = dof ? dof_depth_pipeline(2) : pipeline(kSceneFormat, Blend::kOpaque, false, true);
+        SDL_GPUGraphicsPipeline* p = dof ? dof_depth_pipeline(2) : pipeline(scene_fmt_, Blend::kOpaque, false, true);
         if (!p) return;
         if (sd_.scene && !dof) {   // scenedepth: every car draw writes the depth (as the pre-pass draws them)
             if (!sd_.bound_mask) bound = nullptr;
@@ -4619,15 +4815,25 @@ private:
         ti.layer_count_or_depth = 1;
         ti.num_levels = 1;
         ti.sample_count = sample_count(msaa_);   // the track pipelines' sample count
-        ti.format = kSceneFormat;
+        ti.format =
+#if defined(__ANDROID__)
+            android_env_color_fmt_;
+#else
+            scene_fmt_;
+#endif
         ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | (msaa_ > 1 ? 0 : SDL_GPU_TEXTUREUSAGE_SAMPLER);
         e.ms = SDL_CreateGPUTexture(dev_, &ti);
-        ti.format = depth_format_;
+        ti.format =
+#if defined(__ANDROID__)
+            android_env_depth_fmt_;
+#else
+            depth_format_;
+#endif
         ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
         e.depth = SDL_CreateGPUTexture(dev_, &ti);
         if (msaa_ > 1) {
             ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
-            ti.format = kSceneFormat;
+            ti.format = scene_fmt_;
             ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
             e.res = SDL_CreateGPUTexture(dev_, &ti);
         }
@@ -4637,6 +4843,9 @@ private:
         return true;
     }
     std::uint32_t render_env(int slot, const EnvPass& ep) override {
+#if defined(__ANDROID__)
+        const std::uint64_t refl_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         if (slot < 0 || slot > 1 || ep.face < 8) return kNone;
         EnvTarget& e = env_[slot];
         e.drawn = false;
@@ -4649,8 +4858,12 @@ private:
         SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(dev_);
         if (!cmd) return kNone;
         SDL_GPUColorTargetInfo ci{};
-        ci.clear_color = SDL_FColor{0, 0, 0, 0};   // alpha 0: the sky (car.frag draws it behind the track)
+        ci.clear_color = SDL_FColor{0, 0, 0, 0};
+#if defined(__ANDROID__)
+        ci.load_op = e.drawn ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
+#else
         ci.load_op = SDL_GPU_LOADOP_CLEAR;
+#endif
         ci.texture = e.ms;
         ci.cycle = true;   // a frame still in flight may be sampling the previous map
         if (msaa_ > 1) {
@@ -4687,7 +4900,15 @@ private:
         env_face_ = true;
         SDL_GPUGraphicsPipeline* bound = nullptr;
         BufferId bound_vb = kNone, bound_ib = kNone;
+#if defined(__ANDROID__)
+        static constexpr int kEnvFacesPerFrame = 2;
+        const int env_f0 = android_env_face_rot_;
+        android_env_face_rot_ = (android_env_face_rot_ + kEnvFacesPerFrame) % 6;
+        for (int fi = 0; fi < kEnvFacesPerFrame; ++fi) {
+            const int f = (env_f0 + fi) % 6;
+#else
         for (int f = 0; f < 6; ++f) {
+#endif
             float F[3], R[3], U[3], view[16];
             env_face(f, F, R, U);
             mat4_identity(view);
@@ -4763,6 +4984,9 @@ private:
         } else {
             SDL_SubmitGPUCommandBuffer(cmd);
         }
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::add_refl(b3port::android_vblank_prof::delta_ns(refl_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
         return kEnvWorldBase + std::uint32_t(slot);
     }
 
@@ -4770,6 +4994,10 @@ private:
     // the present pass into `out` (scale and clamp).
     void render(SDL_GPUCommandBuffer* cmd, Targets& t, SDL_GPUTexture* out, SDL_GPUTextureFormat fmt,
                 const FrameParams& fp, const std::vector<DrawItem>& items) {
+#if defined(__ANDROID__)
+        android_bloom_tex_ = nullptr;
+        b3port::android_gpu_prof::frame_begin();
+#endif
         // gameopts: MIRROR MODE takes the render-scale path (the 3D apart from the 2D stage) at any scale, 100 % included
         mirror_now_ = fp.mirror_x;   // (effective_scale counts its copy in the budget)
         if (fp.mirror_x) mirror_held_ = true;
@@ -4780,9 +5008,17 @@ private:
                 release_targets(scaled_off_);
             }
         }
-        if ((std::fabs(render_scale_ - 1.0f) >= 1e-3f || fp.mirror_x) && render_scaled(cmd, t, out, fmt, fp, items)) return;
+        if ((std::fabs(render_scale_ - 1.0f) >= 1e-3f || fp.mirror_x) && render_scaled(cmd, t, out, fmt, fp, items)) {
+#if defined(__ANDROID__)
+            b3port::android_gpu_prof::frame_end();
+#endif
+            return;
+        }
         render_scene(cmd, t, fp, items, true);
         present(cmd, t, out, fmt, fp);
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::frame_end();
+#endif
     }
 
     // effects2: RENDER SCALE. The 3D picture (the scene, the effects, the post passes, the sun) is drawn into targets at the scale
@@ -4796,7 +5032,7 @@ private:
         const float scale = effective_scale(t);
         if (std::fabs(scale - 1.0f) < 1e-3f && !fp.mirror_x) return false;   // perf4: no supersampled target fits: drawn at 100 %
         const std::uint32_t sw = scaled_side(t.w, scale), sh = scaled_side(t.h, scale);
-        if (!ensure_targets(sc, kSceneFormat, sw, sh, false)) {
+        if (!ensure_targets(sc, scene_fmt_, sw, sh, false)) {
             if (scale > 1.0f) {   // perf4: out of GPU memory for the larger set: 100 % for this output size (logged once)
                 release_targets(sc);
                 t.ss_failed = true;
@@ -4809,36 +5045,51 @@ private:
         line_min_ = 1.0f;   // the 3D picture (and the depth-tested 2D) in sc.scene (sc.scene_resolve with MSAA)
         SDL_GPUTexture* picture = mirrored(cmd, sc, fp.mirror_x);   // gameopts: reversed when MIRROR MODE's
         const bool same = sc.w == t.w && sc.h == t.h;   // (MIRROR MODE at 100 %: a plain copy)
+#if defined(__ANDROID__)
+        const bool direct_swap = fmt == swap_format_;
+#else
+        const bool direct_swap = false;
+#endif
         SDL_GPUColorTargetInfo ci{};
         ci.clear_color = SDL_FColor{0, 0, 0, 0};
-        ci.load_op = SDL_GPU_LOADOP_CLEAR;
-        ci.texture = t.scene;
+        ci.load_op = direct_swap ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_CLEAR;
+        ci.texture = direct_swap ? out : t.scene;
         if (msaa_ > 1) {
             ci.store_op = SDL_GPU_STOREOP_RESOLVE;
             ci.resolve_texture = t.scene_resolve;
         } else {
             ci.store_op = SDL_GPU_STOREOP_STORE;
         }
-        SDL_GPUDepthStencilTargetInfo di{};
-        di.texture = t.depth;
-        di.clear_depth = 0.0f;
-        di.load_op = SDL_GPU_LOADOP_CLEAR;
-        di.store_op = SDL_GPU_STOREOP_DONT_CARE;
-        di.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-        di.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ci, 1, &di);
+        SDL_GPURenderPass* pass = nullptr;
+        if (direct_swap) {
+            pass = SDL_BeginGPURenderPass(cmd, &ci, 1, nullptr);
+        } else {
+            SDL_GPUDepthStencilTargetInfo di{};
+            di.texture = t.depth;
+            di.clear_depth = 0.0f;
+            di.load_op = SDL_GPU_LOADOP_CLEAR;
+            di.store_op = SDL_GPU_STOREOP_DONT_CARE;
+            di.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+            di.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+            pass = SDL_BeginGPURenderPass(cmd, &ci, 1, &di);
+        }
         SDL_GPUGraphicsPipeline* bound = nullptr;
-        if (SDL_GPUGraphicsPipeline* cp = post_pipeline(true)) {
+        if (SDL_GPUGraphicsPipeline* cp = direct_swap ? android_upscale_swap_pipeline() : post_pipeline(true)) {
             SDL_BindGPUGraphicsPipeline(pass, cp);
             bound = cp;
             // perf4: above 100% the box filter's downscale (texel-centre taps: the point sampler), below the upscale as before
             const bool down = scale > 1.0f && !same;
-            const PostUniforms u{{4, 0, down ? 3.0f : sharp_upscale_ && !same ? 2.0f : 0.0f, 0}, {1, kUpscaleSharpen, 0, 0},
+            const bool fused_bloom = android_bloom_tex_ != nullptr;
+            const float upz = down ? 3.0f : sharp_upscale_ && !same ? 2.0f : 0.0f;
+            const PostUniforms u{{4, fused_bloom ? 1.0f : 0.0f, upz, fused_bloom && android_bloom_soft_ ? 1.0f : 0.0f},
+                                 {fused_bloom ? android_bloom_intensity_ : 1.0f, kUpscaleSharpen, fused_bloom ? android_bloom_gx_ : 0.0f,
+                                  fused_bloom ? android_bloom_gy_ : 0.0f},
                                  {1.0f / float(t.w), 1.0f / float(t.h), 1.0f / float(sc.w), 1.0f / float(sc.h)}};
             SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);
             SDL_GPUTexture* src = picture;
             SDL_GPUSampler* smp = down || same ? clamp_sampler_ : overlay_sampler_;
-            SDL_GPUTextureSamplerBinding tsb[2] = {{src, smp}, {src, smp}};
+            SDL_GPUTexture* bloom = fused_bloom ? android_bloom_tex_ : src;
+            SDL_GPUTextureSamplerBinding tsb[2] = {{src, smp}, {bloom, fused_bloom ? effect_sampler_ : smp}};
             SDL_BindGPUFragmentSamplers(pass, 0, tsb, 2);
             SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         }
@@ -4848,7 +5099,13 @@ private:
         BufferId bound_vb = kNone, bound_ib = kNone;
         draw_overlay(pass, cmd, t, fp, items, ld, bound, bound_vb, bound_ib, 2);   // the rest of the 2D stage, at the output's size
         SDL_EndGPURenderPass(pass);
-        present(cmd, t, out, fmt, fp);
+#if defined(__ANDROID__)
+        android_bloom_tex_ = nullptr;
+#endif
+        if (direct_swap)
+            t.shown = true;
+        else
+            present(cmd, t, out, fmt, fp);
         return true;
     }
 
@@ -4982,7 +5239,7 @@ private:
             // effects2: RENDER SCALE: the view's picture at the scale (1: the view's own size, as before), copied up below
             const std::uint32_t vw = scl ? scaled_side(std::uint32_t(px[k].w), vscale) : std::uint32_t(px[k].w);
             const std::uint32_t vh = scl ? scaled_side(std::uint32_t(px[k].h), vscale) : std::uint32_t(px[k].h);
-            if (!ensure_targets(vt[k], kSceneFormat, vw, vh, false)) {
+            if (!ensure_targets(vt[k], scene_fmt_, vw, vh, false)) {
                 if (!(vscale > 1.0f)) return false;
                 // perf4: the supersampled views do not fit: this set at 100% (logged once), the views made again
                 for (std::size_t j = 0; j <= k; ++j) release_targets(vt[j]);
@@ -5053,7 +5310,15 @@ private:
     // `rows`: the output's height the line width follows (0: this target's; a split-screen view passes the whole output's)
     void render_scene(SDL_GPUCommandBuffer* cmd, Targets& t, const FrameParams& fp, const std::vector<DrawItem>& items, bool overlay,
                       float rows = 0, int overlay_only = 0) {
+#if defined(__ANDROID__)
+        const std::uint64_t scene_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         B3PERF_SCOPE(kCmdScene);
+#if defined(__ANDROID__)
+        const bool android_defer_bloom = &t == &scaled_win_ || &t == &scaled_off_;
+#else
+        const bool android_defer_bloom = false;
+#endif
         line_vp_[0] = float(t.w);
         line_vp_[1] = float(t.h);
         line_width_ = std::max(line_min_, (rows > 0 ? rows : float(t.h)) / 448.0f);   // b3asset::track_line_width
@@ -5076,10 +5341,18 @@ private:
         // (nightdepth: in the default mode only night's frames: scene_depth_frame)
         // (roadrefl: ROAD REFLECTIONS' frames as night's: measured on an RTX 4080 SUPER at 3440 x 1440 by day, the scene
         // depth made the frame cheaper with the pass and without it than the pre-pass)
-        const bool sdepth = scene_depth_on_ && scene_depth_frame(scene_depth_mode_, sd_night || fp.road_refl.level > 0) && !sd_.broken &&
+#if defined(__ANDROID__)
+        const bool android_scene_depth = android_depth_sample_ok_ && msaa_ == 1 && scene_depth_on_ && fp.motion.on && !fp.dof.on && fp.surface.ao <= 0 &&
+                                           !sd_night && fp.road_refl.level == 0;
+#else
+        const bool android_scene_depth = false;
+#endif
+        const bool sdepth = !android_scene_depth && scene_depth_on_ && scene_depth_frame(scene_depth_mode_, sd_night || fp.road_refl.level > 0) && !sd_.broken &&
                             (fp.dof.on || fp.surface.ao > 0 || fp.motion.on || sd_night || fp.road_refl.level > 0) &&
                             (fp.surface.ao <= 0 || sd_.blend) && dof_ready() && ensure_scene_depth(t);
-        depth_src_ = sdepth ? (msaa_ > 1 ? (scene_depth_edge() > 0 ? t.sd_fix : t.sd_res) : t.sd) : t.dof_depth;
+        depth_src_ = android_scene_depth ? t.depth
+                   : sdepth ? (msaa_ > 1 ? (scene_depth_edge() > 0 ? t.sd_fix : t.sd_res) : t.sd)
+                            : t.dof_depth;
         const auto depth_fix = [&]() { if (sdepth) scene_depth_fix(cmd, t); };   // (after an end of the scene pass, before a reader)
         // photo2: the depth of field (its pre-pass now, its passes after the zoom blur); off: none of it runs
         DofUniforms dofu{};
@@ -5111,7 +5384,16 @@ private:
         const std::uint64_t msig = fp.motion.on ? motion_sig(t, fp, items) : 0;
         const bool mdone = fp.motion.on && motion_window(t) && msig == t.ma_sig && t.ma_frames >= motion_frames(fp) && t.ma.t;
         bool motion = fp.motion.on && dof_ready() && motion_ready();
-        if (motion && !(ensure_buf(t.mv, t.w, t.h, "t.mv") && ensure_buf(t.ma, t.w, t.h, "t.ma") && ensure_buf(t.mt, mtw, mth, "t.mt") && ensure_buf(t.mn, mtw, mth, "t.mn"))) {
+#if defined(__ANDROID__)
+        if (motion && !motion_displacement(fp.motion)) motion = false;
+#endif
+        if (motion && !(ensure_buf(t.mv, t.w, t.h, "t.mv") &&
+#if defined(__ANDROID__)
+                        ensure_buf(t.ma, t.w, t.h, "t.ma", android_motion_ma_fmt_) &&
+#else
+                        ensure_buf(t.ma, t.w, t.h, "t.ma") &&
+#endif
+                        ensure_buf(t.mt, mtw, mth, "t.mt") && ensure_buf(t.mn, mtw, mth, "t.mn"))) {
             static bool told = false;   // finalfix: a missing blur is diagnosable
             if (!told) {
                 told = true;
@@ -5120,7 +5402,7 @@ private:
             }
             motion = false;
         }
-        motion = motion && (mdone || depth_pass());
+        motion = motion && (mdone || android_scene_depth || depth_pass());
         // SUN SHADOWS: the caster pass (before the scene pass); off: none of it runs and no track draw takes the variant
         const bool sun_shadow = fp.sun_shadow.on && fp.sun_shadow.strength > 0 && sun_shadow_ready() && sun_shadow_pass(cmd, fp, items);
         // MSAA + the PC bloom: the pass before the bloom resolves into bloom_src and does not store its samples; the resumed
@@ -5131,6 +5413,15 @@ private:
         static const bool lean_env = std::getenv("B3_BLOOM_LEAN") != nullptr;
         const bool lean_on = bloom_lean_ >= 0 ? bloom_lean_ != 0 : lean_env;   // fifauto: B3_PERF_BISECT's step
         const bool lean = bloom && msaa_ > 1 && !fp.post_game && lean_on && !motion && !rr && post_lean_fs_ && ensure_bloom_src(t);
+        const bool bloom_break = bloom && !lean && !android_defer_bloom;
+#if defined(__ANDROID__)
+        const bool android_bloom_pending = android_defer_bloom && bloom && !lean;
+        static bool android_defer_bloom_logged = false;
+        if (android_bloom_pending && !android_defer_bloom_logged) {
+            android_defer_bloom_logged = true;
+            SDL_Log("b3gfx: Android deferred bloom: bloom after single sc.scene pass (no bloom break+resume)");
+        }
+#endif
         // night mode (§17): the scene pass ends before the grade (its samples kept, resolved for the grade to read) and
         // resumes with its depth (the grade's sky / world split, the headlight pools, the coronas' depth test)
         const bool night = fp.night.on && night_fs_ && ensure_buf(t.nc, t.w, t.h, "t.nc");
@@ -5157,20 +5448,20 @@ private:
         const bool lamp_sh = night_spot && fp.night.lamp_shadows > 0 && sun_shadow_ready() && lamp_shadow_pass(cmd, fp, items);
         SDL_GPUTexture* const resolve_to = lean ? t.bloom_src : t.scene_resolve;
         if (msaa_ > 1) {
-            ci.store_op = (!lean && (blur || bloom || dof || motion || rr)) || night || ao_split ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_RESOLVE;
+            ci.store_op = (!lean && (blur || bloom_break || dof || motion || rr)) || night || ao_split ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_RESOLVE;
             ci.resolve_texture = night ? t.nc.t : resolve_to;   // night: the part before the grade resolves into its copy
         } else {
             ci.store_op = SDL_GPU_STOREOP_STORE;
         }
         // the depth survives a post pass's break only when the 2D stage after it tests depth (fe2: the World Tour globe's
         // batches, DrawItem::overlay_ztest); otherwise it is not stored (no depth traffic on tile GPUs)
-        const bool keep_depth = overlay && overlay_only != 2 && (blur || bloom || dof || motion) &&
+        const bool keep_depth = overlay && overlay_only != 2 && (blur || bloom_break || dof || motion) &&
                                 std::any_of(items.begin(), items.end(), [](const DrawItem& it) { return it.overlay && it.overlay_ztest; });
         SDL_GPUDepthStencilTargetInfo di{};
         di.texture = t.depth;
         di.clear_depth = 0.0f;  // reverse-Z: far
         di.load_op = SDL_GPU_LOADOP_CLEAR;
-        di.store_op = night || keep_depth || ao_split ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;   // night: the grade's sky / world split; rfix: depth-tested 2D
+        di.store_op = night || keep_depth || ao_split || android_scene_depth ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
         di.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
         di.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
         // scenedepth: every begin of the scene pass below gets the depth target (perf_begin_pass), until the pass is done
@@ -5202,6 +5493,16 @@ private:
         bool bloom_done = false;   // roadrefl: the bloom's chain ran at the reflections' break
         // the bloom's composite over the resumed pass (its chain's result `pb`)
         const auto bloom_composite = [&](SDL_GPUTexture* pb) {
+#if defined(__ANDROID__)
+            if (android_defer_bloom && pb) {
+                android_bloom_tex_ = pb;
+                android_bloom_intensity_ = fp.bloom.soft ? fp.bloom.intensity * kBloomSoft : fp.bloom.intensity;
+                android_bloom_soft_ = fp.bloom.soft;
+                android_bloom_gx_ = 1.0f / float(t.bp[t.bp_cur].w);
+                android_bloom_gy_ = 1.0f / float(t.bp[t.bp_cur].h);
+                return;
+            }
+#endif
             if (SDL_GPUGraphicsPipeline* cp = pb ? post_pipeline(true, fp.bloom.soft) : nullptr) {
                 SDL_BindGPUGraphicsPipeline(pass, cp);
                 bound = cp;
@@ -5270,10 +5571,15 @@ private:
                     SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
                 }
             } else if (phase == 6 && bloom && !bloom_done) {   // post1: CB3Bloom::Render, before the sun corona
-                SDL_EndGPURenderPass(pass);
-                SDL_GPUTexture* pb = bloom_chain(cmd, t, fp, msaa_ > 1 ? t.scene_resolve : t.scene);
-                resume();
-                bloom_composite(pb);
+#if defined(__ANDROID__)
+                if (!android_defer_bloom)
+#endif
+                {
+                    SDL_EndGPURenderPass(pass);
+                    SDL_GPUTexture* pb = bloom_chain(cmd, t, fp, msaa_ > 1 ? t.scene_resolve : t.scene);
+                    resume();
+                    bloom_composite(pb);
+                }
             }
             if (phase == 6) draw_sun(pass, cmd, fp, occ_ok, bound);   // water1: after the 3D, before the 2D stage
             if (phase == 6 && blur) {   // water1 / post1: the zoom blur (directional or radial), after the sun corona
@@ -5353,7 +5659,7 @@ private:
             }
             if (phase == 2) {
                 if (fp.specular[0] <= 0 && fp.specular[1] <= 0 && fp.specular[2] <= 0) continue;
-                if (!spec_pipe_) spec_pipe_ = fullscreen_pipeline(kSceneFormat, true);
+                if (!spec_pipe_) spec_pipe_ = fullscreen_pipeline(scene_fmt_, true);
                 if (!spec_pipe_) continue;
                 SDL_BindGPUGraphicsPipeline(pass, spec_pipe_);
                 bound = spec_pipe_;
@@ -5431,9 +5737,24 @@ private:
             }
         }
         SDL_EndGPURenderPass(pass);
+#if defined(__ANDROID__)
+        if (android_bloom_pending && !bloom_done) {
+            SDL_GPUTexture* pb = bloom_chain(cmd, t, fp, msaa_ > 1 ? t.scene_resolve : t.scene);
+            if (pb) {
+                android_bloom_tex_ = pb;
+                android_bloom_intensity_ = fp.bloom.soft ? fp.bloom.intensity * kBloomSoft : fp.bloom.intensity;
+                android_bloom_soft_ = fp.bloom.soft;
+                android_bloom_gx_ = 1.0f / float(t.bp[t.bp_cur].w);
+                android_bloom_gy_ = 1.0f / float(t.bp[t.bp_cur].h);
+            }
+        }
+#endif
         sh_live_ = false;
-        sd_.scene = nullptr;   // scenedepth
+        sd_.scene = nullptr;
         t_sd = nullptr;
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::scene_end(b3port::android_vblank_prof::delta_ns(scene_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
     }
 
     // A window frame that could not be drawn (its targets could not be made: out of memory). The swapchain texture is
@@ -5456,6 +5777,9 @@ private:
 
     // The present pass: the GS frame scaled (PresentDrawBuffer) into `out`
     void present(SDL_GPUCommandBuffer* cmd, Targets& t, SDL_GPUTexture* out, SDL_GPUTextureFormat fmt, const FrameParams& fp) {
+#if defined(__ANDROID__)
+        const std::uint64_t present_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         B3PERF_SCOPE(kCmdPresent);
         SDL_GPUColorTargetInfo oi{};
         oi.texture = out;
@@ -5477,6 +5801,9 @@ private:
             SDL_DrawGPUPrimitives(pp, 3, 1, 0, 0);
         }
         SDL_EndGPURenderPass(pp);
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::add_present(b3port::android_vblank_prof::delta_ns(present_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
     }
 
     void update_buffer(SDL_GPUBufferUsageFlags usage, BufferId& id, const void* data, std::size_t bytes) {
@@ -5792,6 +6119,22 @@ private:
     std::uint64_t occ_frames_ = 0, occ_drawn_ = 0, occ_skipped_ = 0;   // perf4: the sun occlusion pass
     SDL_GPUTextureFormat swap_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
     SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+    SDL_GPUTextureFormat scene_fmt_ = kSceneFormat;
+    SDL_GPUTextureFormat bloom_fmt_ = kSceneFormat;
+    bool android_bloom_fast_ = false;
+    bool android_depth_sample_ok_ = false;
+    SDL_GPUTextureFormat android_motion_ma_fmt_ = kSceneFormat;
+    SDL_GPUTextureFormat android_env_depth_fmt_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+    SDL_GPUTextureFormat android_env_color_fmt_ = kSceneFormat;
+    int android_env_face_rot_ = 0;
+    SDL_GPUTexture* android_bloom_tex_ = nullptr;
+    float android_bloom_intensity_ = 0;
+    float android_bloom_gx_ = 0;
+    float android_bloom_gy_ = 0;
+    bool android_bloom_soft_ = false;
+    SDL_GPUGraphicsPipeline* android_upscale_swap_pipe_ = nullptr;
+    SDL_GPUGraphicsPipeline* bloom_post_pipe_ = nullptr;
+    bool gpu_sampler_anisotropy_ = true;
     int msaa_ = 1;
     SDL_GPUGraphicsPipeline* clamp_pipe_ = nullptr;   // clamp_frame
     SDL_GPUShader *vs_ = nullptr, *fs_ = nullptr, *fsq_vs_ = nullptr, *spec_fs_ = nullptr, *present_fs_ = nullptr;

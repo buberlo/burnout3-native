@@ -155,16 +155,25 @@ inline std::uint32_t itof(std::uint32_t b, int frac) { return fr::chop(double(st
 struct Rt {
     Core& c;
     std::uint32_t* mem;   // VU0 data memory, 256 qwords
-    std::uint64_t flag_commits = 0;
-    struct Flag { bool v; std::uint32_t mac; } fl[4] = {};   // vu0fast: STATUS's Z S U O from the MAC at the commit
-    struct Clip { bool v; std::uint32_t bits; } cl[4] = {};
-    bool qp = false, pp = false;
-    std::uint64_t qr = 0, pr = 0;
-    std::uint32_t qn = 0, qs = 0, pn = 0;
-    struct ViWrite { std::uint64_t cycle; std::uint8_t reg; std::uint16_t before; bool eligible; } vh[8] = {};
-    unsigned nvh = 0;
+    std::uint64_t flag_commits;
+    struct Flag { bool v; std::uint32_t mac; } fl[4];
+    struct Clip { bool v; std::uint32_t bits; } cl[4];
+    bool qp, pp;
+    std::uint64_t qr, pr;
+    std::uint32_t qn, qs, pn;
+    struct ViWrite { std::uint64_t cycle; std::uint8_t reg; std::uint16_t before; bool eligible; } vh[8];
+    unsigned nvh;
 
-    Rt(Core& core, std::uint32_t* data) : c(core), mem(data) {}
+    Rt(Core& core, std::uint32_t* data) : c(core), mem(data) {
+        flag_commits = 0;
+        qp = pp = false;
+        qr = pr = 0;
+        qn = qs = pn = 0;
+        nvh = 0;
+        std::memset(fl, 0, sizeof fl);
+        std::memset(cl, 0, sizeof cl);
+        std::memset(vh, 0, sizeof vh);
+    }
 
     std::uint32_t* qw(std::uint32_t a) { return mem + (a & 255u) * 4; }
     void commit_q() {

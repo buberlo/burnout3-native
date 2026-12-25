@@ -1,6 +1,8 @@
 // vu0_unit.cpp -- see vu0_unit.h and platform_vu0.h.
 #include "vu0_unit.h"
 
+#include "b3port/android_hotspot.h"
+#include "b3port/android_vblank_prof.h"
 #include "vu0_capture.h"
 
 #include "sha256.h"
@@ -26,6 +28,11 @@
 
 namespace b3native {
 namespace {
+
+const bool kVu0EntryStats = [] {
+    const char* e = std::getenv("B3_VU0_STATS");
+    return e && *e == '1';
+}();
 
 std::string hex(std::uint32_t x) {
     char b[16];
@@ -78,10 +85,19 @@ void regs_out(const vu0aot::Core& c, b3asm::State& s) {
 // vu0fast (2026-12-10): only the registers the launch's program can name (in) or write (out), from its entry's
 // RegMask (tools/native/vu0_aot.py). A register it never names keeps the EE's value and the core's copy is never read
 // (each launch copies in what it names); one it never writes would be copied back unchanged. ACC / I / Q / R as above.
+#if defined(__aarch64__)
+#include <arm_neon.h>
+static inline void vu0_copy16(void* dst, const void* src) {
+    vst1q_u32(static_cast<std::uint32_t*>(dst), vld1q_u32(static_cast<const std::uint32_t*>(src)));
+}
+#else
+static inline void vu0_copy16(void* dst, const void* src) { std::memcpy(dst, src, 16); }
+#endif
+
 void regs_in_masked(vu0aot::Core& c, const b3asm::State& s, const vu0aot::RegMask& m) {
     for (std::uint32_t b = m.vf_in & ~1u; b; b &= b - 1) {
         const unsigned r = static_cast<unsigned>(std::countr_zero(b));
-        std::memcpy(c.vf[r], s.vf[r].w, 16);
+        vu0_copy16(c.vf[r], s.vf[r].w);
     }
     c.vf[0][0] = c.vf[0][1] = c.vf[0][2] = 0;
     c.vf[0][3] = 0x3F800000u;
@@ -90,7 +106,7 @@ void regs_in_masked(vu0aot::Core& c, const b3asm::State& s, const vu0aot::RegMas
         const unsigned r = static_cast<unsigned>(std::countr_zero(b));
         c.vi[r] = s.vi[r];
     }
-    std::memcpy(c.acc, s.acc.w, 16);
+    vu0_copy16(c.acc, s.acc.w);
     c.I = s.i;
     c.Q = s.q;
     c.R = s.r;
@@ -98,13 +114,13 @@ void regs_in_masked(vu0aot::Core& c, const b3asm::State& s, const vu0aot::RegMas
 void regs_out_masked(const vu0aot::Core& c, b3asm::State& s, const vu0aot::RegMask& m) {
     for (std::uint32_t b = m.vf_out & ~1u; b; b &= b - 1) {
         const unsigned r = static_cast<unsigned>(std::countr_zero(b));
-        std::memcpy(s.vf[r].w, c.vf[r], 16);
+        vu0_copy16(s.vf[r].w, c.vf[r]);
     }
     for (std::uint32_t b = m.vi_out & 0xFFFEu; b; b &= b - 1) {
         const unsigned r = static_cast<unsigned>(std::countr_zero(b));
         s.vi[r] = c.vi[r];
     }
-    std::memcpy(s.acc.w, c.acc, 16);
+    vu0_copy16(s.acc.w, c.acc);
     s.i = c.I;
     s.q = c.Q;
     s.r = c.R;
@@ -160,9 +176,11 @@ std::string first_difference(const A& a, const std::uint32_t* am, const B& b, co
 
 // rt1: the generated program's float operations on the host's unit (b3fp::vufast / hw: ps2float_hw.h)
 void run_generated(const vu0aot::Image& img, vu0aot::Core& c, std::uint32_t* data, std::uint32_t entry) {
-    [[maybe_unused]] std::optional<b3host::Ps2FloatEnv> fenv;
 #if defined(B3HOST_HAVE_PS2_FLOAT_ENV)
+#if !defined(__ANDROID__)
+    [[maybe_unused]] std::optional<b3host::Ps2FloatEnv> fenv;
     if (b3fp::vufast::kHw) fenv.emplace();
+#endif
 #endif
     if (!img.run(c, data, entry)) b3host::fatal(std::string("vu0: generated program ") + img.name + ": entry " + std::to_string(entry) + " refused");
 }
@@ -300,10 +318,35 @@ void Vu0Unit::no_program(std::uint32_t entry, std::uint32_t caller_pc, const vu0
 }
 
 void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc) {
+#if defined(__ANDROID__)
+    const std::uint64_t vu0_t0 = b3port::android_vblank_prof::mono_ticks();
+#endif
     ++calls_;
     const std::uint32_t e = entry & 511u;
-    const vu0aot::Image* found = aot_lookup();
-    const vu0aot::Image* img = found && e < found->pairs ? found : nullptr;
+    B3_ANDROID_HOT_VU0_ENTRY(e);
+    const vu0aot::Image* found = nullptr;
+    const vu0aot::Image* img = nullptr;
+    if (aot_gen_ == micro_gen_ && aot_image_) {
+        found = aot_image_;
+        if (e < found->pairs) img = found;
+    }
+    if (!found) {
+        found = aot_lookup();
+        img = found && e < found->pairs ? found : nullptr;
+    }
+    const bool masked = img && aot_ == Aot::kOn && !cap_;
+    if (img && aot_ == Aot::kOn && !cap_ && !kVu0EntryStats) {
+        if (masked) regs_in_masked(st_, s, img->masks[e]);
+        else regs_in(st_, s);
+        ++generated_;
+        if (!img->run(st_, data_, e)) b3host::fatal(std::string("vu0: generated program ") + img->name + ": entry " + std::to_string(e) + " refused");
+        if (masked) regs_out_masked(st_, s, img->masks[e]);
+        else regs_out(st_, s);
+#if defined(__ANDROID__)
+        b3port::android_vblank_prof::add_vu0_ticks(b3port::android_vblank_prof::delta_ticks(vu0_t0, b3port::android_vblank_prof::mono_ticks()));
+#endif
+        return;
+    }
     if (!img) {
         ++uncovered_;
         if (!B3_VU0_INTERP || strict_) no_program(e, caller_pc, found);
@@ -311,8 +354,6 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
             std::fprintf(stderr, "vu0: launch %llu (entry %u from pc %s): no generated program, the interpreter runs it (counted)\n",
                          static_cast<unsigned long long>(calls_), e, hex(caller_pc).c_str());
     }
-    // vu0fast: the generated program alone (no capture, no check): only its entry's registers cross
-    const bool masked = img && aot_ == Aot::kOn && !cap_;
     if (masked) regs_in_masked(st_, s, img->masks[e]);
     else regs_in(st_, s);
     if (cap_) cap_begin(img, e);
@@ -325,22 +366,30 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
         }
         who = who_img_pc_;
     }
-    const std::uint64_t key = (std::uint64_t(who) << 16) | (entry & 0xFFFFu);
-    if (!last_es_ || key != last_key_) {
-        last_es_ = &by_entry_[key];
-        last_key_ = key;
+    EntryStats* es = nullptr;
+    if (kVu0EntryStats) {
+        const std::uint64_t key = (std::uint64_t(who) << 16) | (entry & 0xFFFFu);
+        if (!last_es_ || key != last_key_) {
+            last_es_ = &by_entry_[key];
+            last_key_ = key;
+        }
+        es = last_es_;
+        ++es->calls;
     }
-    EntryStats& es = *last_es_;
-    ++es.calls;
     if (img && aot_ == Aot::kOn) {
         ++generated_;
         const std::uint64_t pairs0 = st_.stats.pairs, flag0 = st_.stats.flag_reads_prelaunch;
         run_generated(*img, st_, data_, e);
-        es.pairs += st_.stats.pairs - pairs0;
-        es.prelaunch_flag_reads += st_.stats.flag_reads_prelaunch - flag0;
+        if (es) {
+            es->pairs += st_.stats.pairs - pairs0;
+            es->prelaunch_flag_reads += st_.stats.flag_reads_prelaunch - flag0;
+        }
         if (cap_ && cap_->on) cap_end();
         if (masked) regs_out_masked(st_, s, img->masks[e]);
         else regs_out(st_, s);
+#if defined(__ANDROID__)
+        b3port::android_vblank_prof::add_vu0_ticks(b3port::android_vblank_prof::delta_ticks(vu0_t0, b3port::android_vblank_prof::mono_ticks()));
+#endif
         return;
     }
 #if B3_VU0_INTERP
@@ -370,9 +419,11 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
     copy_arch(c, st_);
     st_.tpc = c.tpc;
     std::memcpy(data_, in.mem.w, sizeof data_);
-    es.pairs += c.stats.pairs - pairs0;
-    es.stall_cycles += c.stats.stall_cycles - stall0;
-    es.prelaunch_flag_reads += c.stats.flag_reads_prelaunch - flag0;
+    if (es) {
+        es->pairs += c.stats.pairs - pairs0;
+        es->stall_cycles += c.stats.stall_cycles - stall0;
+        es->prelaunch_flag_reads += c.stats.flag_reads_prelaunch - flag0;
+    }
     if (chk) {
         ++aot_checked_;
         run_generated(*img, *chk, chk_data, e);
@@ -387,7 +438,7 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
             b3host::fatal("vu0: VCALLMS microprogram (hw timing copy) at pair " + std::to_string(entry) + ": " + why);
         in.alt->settle();
         in.alt->tpc = c.tpc;   // (the comparison is of registers, flags and memory)
-        es.stall_cycles += in.alt->stats.stall_cycles - astall0;
+        if (es) es->stall_cycles += in.alt->stats.stall_cycles - astall0;
         const std::string d = first_difference(c, in.mem.w, *in.alt, in.alt_mem.w);
         if (!d.empty() && ++timing_diffs_ <= 20)
             std::fprintf(stderr, "vu0: timing pair vs hw differ: call %llu entry %u from pc %s: %s\n",
@@ -395,6 +446,9 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
     }
     if (cap_ && cap_->on) cap_end();
     regs_out(st_, s);
+#if defined(__ANDROID__)
+    b3port::android_vblank_prof::add_vu0_ticks(b3port::android_vblank_prof::delta_ticks(vu0_t0, b3port::android_vblank_prof::mono_ticks()));
+#endif
 #else
     b3host::fatal("vu0: unreachable: no generated program and no interpreter");
 #endif

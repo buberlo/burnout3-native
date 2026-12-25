@@ -102,7 +102,8 @@ bool hud_project(const float vp[16], float aspect, int width, int height, const 
     for (int i = 0; i < 4; ++i) c[i] = vp[i] * w[0] + vp[4 + i] * w[1] + vp[8 + i] * w[2] + vp[12 + i];
     if (!(c[3] > 1e-4f)) return false;
     // hud_list's mapping without its half-pixel correction: x_ndc = sx x - fw, y_ndc = fh - sy y
-    const float fw = std::min(1.0f, (4.0f / 3.0f) / aspect), fh = std::min(1.0f, aspect / (4.0f / 3.0f));
+    float fw = 0, fh = 0;
+    hud_43_box_fractions(aspect, fw, fh);
     const float sx = 2.0f * fw / float(width), sy = 2.0f * fh / float(height);
     *x = (c[0] / c[3] + fw) / sx;
     *y = (fh - c[1] / c[3]) / sy;
@@ -117,7 +118,8 @@ bool hud_project_split(const float vp[16], int view, float aspect, int width, in
     if (!(c[3] > 1e-4f)) return false;
     // the view's NDC -> the output's: x spans the width, y the view's half (top: 0..1, bottom: -1..0)
     const float xn = c[0] / c[3], yn = 0.5f * c[1] / c[3] + (view == 0 ? 0.5f : -0.5f);
-    const float fw = std::min(1.0f, (4.0f / 3.0f) / aspect), fh = std::min(1.0f, aspect / (4.0f / 3.0f));
+    float fw = 0, fh = 0;
+    hud_43_box_fractions(aspect, fw, fh);
     const float sx = 2.0f * fw / float(width), sy = 2.0f * fh / float(height);
     *x = (xn + fw) / sx;
     *y = (fh - yn) / sy;

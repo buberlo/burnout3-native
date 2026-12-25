@@ -30,6 +30,8 @@
 
 namespace b3native {
 
+inline constexpr int kRelaunchExitCode = 120;
+
 // The arguments after the program's own name for the game started again: `args` (argv[1..]) without this run's own
 // files and inputs: --log, --record-pad, --record-replay (its outputs: the new run names its own or none), --replay,
 // --replay-pad (a recording played), --keys, --keys2, --mouse, --text, --tune (a test's scripts: the first run's only).
@@ -127,6 +129,11 @@ inline bool relaunch(const std::string& argv0, const std::vector<std::string>& a
     if (!ok) return false;
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    return true;
+#elif defined(__ANDROID__)
+    setenv("B3NATIVE_BOOT_TO", boot.c_str(), 1);
+    std::printf("native_play: restart: Android in-process relaunch (exit code %d)\n", kRelaunchExitCode);
+    std::fflush(stdout);
     return true;
 #else
     setenv("B3NATIVE_BOOT_TO", boot.c_str(), 1);

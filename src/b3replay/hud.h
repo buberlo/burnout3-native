@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "b3live/menu_input.h"
+#include "display_box.h"
 
 namespace b3replay {
 
@@ -350,7 +351,8 @@ struct HostUiQuad { float x[4], y[4], u[4], v[4]; std::uint32_t rgba = 0, path =
 // coordinate at the picture's edge goes (wide1 / wsmenu1).
 struct HostUiExtent { float left, right, top, bottom; };
 inline HostUiExtent host_ui_extent(float aspect) {
-    const float fw = std::min(1.0f, (4.0f / 3.0f) / aspect), fh = std::min(1.0f, aspect / (4.0f / 3.0f));
+    float fw = 0, fh = 0;
+    hud_43_box_fractions(aspect, fw, fh);
     return {320.0f - 320.0f / fw, 320.0f + 320.0f / fw, 224.0f - 224.0f / fh, 224.0f + 224.0f / fh};
 }
 struct HostUi {

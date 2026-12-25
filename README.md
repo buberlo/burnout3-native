@@ -49,6 +49,21 @@ with the PS2's physics unchanged. **No emulator, no PS2 code.**
 > **You need your own copy of the game.** We don't supply the ISO or any game files: the port reads your own
 > Burnout 3: Takedown disc (PS2, NTSC-U, SLUS-21050) as a disc image or a folder, and never changes it.
 
+## Android ARM64 (Anbernic RG Rotate)
+
+Experimental **Android 12 / API 31** port for the **Anbernic RG Rotate** (720×720, Unisoc Tiger T618, Mali-G52 MP2): same
+statically recompiled game as desktop, rendered with **SDL 3 + Vulkan 1.1** via SDL GPU, tuned for locked **60 VBlanks/s**
+simulation and an **Authentic PS2 Sweet Spot** graphics preset at **70% render scale** (504×504 internal 3D).
+
+| Document | Contents |
+|:--|:--|
+| [**Android / RG Rotate guide**](docs/ANDROID_RG_ROTATE.md) | Legal requirements, hardware, build, install, ISO path, profiling, tuning |
+| [**RG Rotate optimization log**](docs/RG_ROTATE_OPTIMIZATION_LOG.md) | Eight-iteration performance case study with on-device measurements |
+
+Quick start: build or install the **arm64-v8a** APK (see [android/README.md](android/README.md)), place **your own** NTSC-U ISO at
+`/sdcard/PS2/Burnout 3 - Takedown (USA).iso`, grant storage access when prompted. No game assets, BIOS, keys, or disc images are
+included in this repository.
+
 ## What this is
 
 Burnout 3: Takedown, the PS2 original, running as a **real PC program**. Its code comes from a matching
@@ -178,6 +193,8 @@ make modtool                                   # b3modtool, the mod kit's tool
 
 <a id="platforms"></a>
 ## Requirements and tested platforms
+
+**Android (experimental):** [Anbernic RG Rotate](docs/ANDROID_RG_ROTATE.md) — ARM64, Vulkan 1.1, API 31. Not listed in the desktop release matrix below; see the Android guide for hardware and APK build steps.
 
 | | Windows | Linux | macOS |
 |:--|:--|:--|:--|

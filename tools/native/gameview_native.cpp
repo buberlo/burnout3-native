@@ -1,6 +1,8 @@
 // gameview_native.cpp -- the game view on the native backend (pic1; header gameview_native.h, docs/native-renderer.md §32).
 #include "gameview_native.h"
-#include "b3port/fileio.h"   // fsrobust
+#include "b3port/android_vblank_prof.h"
+#include "b3port/fileio.h"
+#include "b3port/render_lib.h"
 #include "render_load.h"
 
 #include "b3gameview/gameview.h"
@@ -323,7 +325,11 @@ bool b3gv_native::install(const Options& o, const std::string& exe_dir) {
         const std::string dir = b3native::render_load::module_dir_utf8();
         const std::string lib = o.lib.empty() ? (dir.empty() ? exe_dir + "/b3render.dll" : dir + "\\b3render.dll") : o.lib;
 #else
+#if defined(__ANDROID__)
+        const std::string lib = o.lib.empty() ? std::string(b3port::kRenderSelf) : o.lib;
+#else
         const std::string lib = o.lib.empty() ? exe_dir + "/libb3render.so" : o.lib;
+#endif
 #endif
         set_env("B3PORT_RENDER", lib);
     }
@@ -335,6 +341,10 @@ bool b3gv_native::install(const Options& o, const std::string& exe_dir) {
             const std::string game = !o.game.empty() ? o.game : gd ? *gd : std::string("data/game");
             if (args.find("--game ") == std::string::npos) args = "--game \"" + game + "\" " + args;
             if (o.mode == "window" && args.find("--activate") == std::string::npos) args += " --activate";
+#if defined(__ANDROID__)
+            if (args.find("--size ") == std::string::npos) args += " --size 720x720";
+            if (args.find("--driver ") == std::string::npos) args += " --driver vulkan";
+#endif
         }
         if (o.mode == "offscreen" && args.find("--offscreen-live") == std::string::npos) args += " --offscreen-live build/gameview";
         set_env("B3PORT_RENDER_ARGS", args);
@@ -366,6 +376,7 @@ bool b3gv_native::install(const Options& o, const std::string& exe_dir) {
 
 void b3gv_native::poll() {
     if (!g_on) return;
+    B3_ANDROID_PROF_SCOPE_HOOK();
     ++g_poll;
     g_polled = true;
     // mac5: B3NATIVE_POLL_LOG=<first>-<last>: these polls' VBlanks logged (a shot's poll number to the game's time)

@@ -41,6 +41,9 @@
 #include "tuneconsole.h"   // tune4
 #include "live.h"          // nofallback1: set_game_stopped
 #include "b3report/thread_name.h"   // split2p
+#ifdef __ANDROID__
+#include "b3port/android_cpu.h"
+#endif
 #include "b3report/uncaught.h"      // musicexit
 #include "b3port/user_dir.h"         // extrastart: the user's pc_settings.ini
 #include "b3settings/settings_path.h"  // extrastart: the renderer's rule
@@ -88,6 +91,9 @@ std::vector<std::string> split_args(const char* s) {
 
 void render_main() {
     b3port::name_this_thread("render");   // split2p (the crash report): the window, its pads and the draws
+#ifdef __ANDROID__
+    if (!g_on_caller) b3port::android_cpu::pin_render_thread();
+#endif
 #ifdef _WIN32
     // Below the game: the game's thread must never wait for this one's CPU time.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
@@ -96,6 +102,7 @@ void render_main() {
     for (std::string& a : g_args) argv.push_back(a.data());
     argv.push_back(nullptr);
     const int rc = b3replay_main(int(argv.size()) - 1, argv.data());
+    std::fprintf(stderr, "b3native: b3replay_main ended rc=%d\n", rc);
     std::printf("[b3render] render thread ended (rc %d)\n", rc);
     std::fflush(stdout);
     g_rc = rc;
@@ -126,8 +133,9 @@ B3R_EXPORT int b3r_open(const char* args) {
     // (SDL_VIDEO_DRIVER=dummy in headless runs) does not reach it.
 #ifdef _WIN32
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, offscreen ? "offscreen" : "windows", SDL_HINT_OVERRIDE);
+#elif defined(__ANDROID__)
+    if (offscreen) SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
 #else
-    // pic1: libb3render.so (the native backend off Windows): SDL's own choice for a window (wayland / x11 / cocoa)
     if (offscreen) SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
 #endif
 #ifdef _WIN32

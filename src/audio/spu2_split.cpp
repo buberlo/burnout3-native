@@ -17,6 +17,9 @@
 #include <windows.h>
 #elif defined(__linux__)
 #include <sched.h>
+#if defined(__ANDROID__)
+#include "b3port/android_cpu.h"
+#endif
 #endif
 
 namespace b3audio {
@@ -119,6 +122,9 @@ void Spu2SplitMixer::replay(Batch& b) {
 }
 
 void Spu2SplitMixer::worker() {
+#if defined(__ANDROID__)
+    b3port::android_cpu::pin_background_thread();
+#endif
     for (;;) {
         Batch b;
         {
@@ -339,7 +345,11 @@ void Spu2SplitMixer::set_hard_clip(bool on) {
 
 int hardware_threads() {
     if (const char* e = std::getenv("B3_AUTO_CAP_THREADS"); e && *e) return std::atoi(e);   // (dev: as the frame cap's Auto)
+#if defined(__ANDROID__)
+    int n = b3port::android_cpu::online_processor_count();
+#else
     int n = static_cast<int>(std::thread::hardware_concurrency());
+#endif
 #if defined(_WIN32)
     DWORD_PTR proc = 0, sys = 0;
     if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) && proc) {
@@ -348,12 +358,14 @@ int hardware_threads() {
         if (k > 0 && (n <= 0 || k < n)) n = k;
     }
 #elif defined(__linux__)
+#if !defined(__ANDROID__)
     cpu_set_t set;
     CPU_ZERO(&set);
     if (sched_getaffinity(0, sizeof set, &set) == 0) {
         const int k = CPU_COUNT(&set);
         if (k > 0 && (n <= 0 || k < n)) n = k;
     }
+#endif
 #endif
     return n;
 }

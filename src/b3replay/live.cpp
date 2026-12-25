@@ -34,6 +34,10 @@
 
 #include <SDL3/SDL.h>
 
+#if defined(__ANDROID__)
+#include "platform.h"
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <functional>
@@ -2492,6 +2496,12 @@ static bool on_battery_power() {
 }
 
 int run_live_window(const LiveOptions& o) {
+    std::fprintf(stderr, "b3native: run_live_window game=%s driver=%s %dx%d inproc=%d\n", o.game.c_str(), o.driver.c_str(), o.w, o.h,
+                 o.inproc ? 1 : 0);
+#if defined(__ANDROID__)
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_VERBOSE);
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_VERBOSE);
+#endif
     StageLog sl;
     sl.enter("SDL_Init");
     // The game's window keeps the focus when this one appears (the player plays there; this window only shows).
@@ -2503,13 +2513,21 @@ int run_live_window(const LiveOptions& o) {
     // pad's trigger motors (read at the joystick subsystem's start: before SDL_Init; only with the row on)
     if (b3port::apply_trigger_rumble_hints(o.settings && o.settings->rumble_triggers))
         std::printf("[b3pad] TRIGGER RUMBLE: SDL's RawInput controller path (the trigger motors of Xbox pads)\n");
-    if (!SDL_Init(SDL_INIT_VIDEO)) { std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        std::fprintf(stderr, "b3native: SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    std::fprintf(stderr, "b3native: SDL_Init ok\n");
     sl.enter("SDL_CreateWindow");
     // test builds: the native game's title carries the build's version (include/b3report/version.h)
     const std::string title_name = o.inproc ? std::string("Burnout 3 (native) ") + b3port::version() : std::string("b3live");
     SDL_Window* win = SDL_CreateWindow((title_name + (o.inproc && o.safe_mode ? " - SAFE MODE" : "")).c_str(), o.w, o.h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                                                              (o.fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
-    if (!win) { std::fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
+    if (!win) {
+        std::fprintf(stderr, "b3native: SDL_CreateWindow failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    std::fprintf(stderr, "b3native: SDL_CreateWindow ok\n");
     if (o.inproc) {   // the game's window: the built-in B3 icon (taskbar, Dock, Alt-Tab)
         if (SDL_Surface* icon = b3port::app_icon_surface()) {
             SDL_SetWindowIcon(win, icon);
@@ -2540,7 +2558,11 @@ int run_live_window(const LiveOptions& o) {
     opt.frames_soft = fif_auto && !(std::getenv("B3_FIF_SOFT") && std::getenv("B3_FIF_SOFT")[0] == '0');
     std::string err;
     auto dev = b3gfx::Device::create(win, opt, &err);
-    if (!dev) { std::fprintf(stderr, "b3gfx: %s\n", err.c_str()); return 1; }
+    if (!dev) {
+        std::fprintf(stderr, "b3native: b3gfx Device::create failed: %s\n", err.c_str());
+        return 1;
+    }
+    std::fprintf(stderr, "b3native: GPU device ok driver=%s msaa=%d present=%s\n", dev->driver_name(), dev->msaa(), dev->present_mode_name());
     b3asset::set_hd_compressed(dev->supports_bc());   // hdgpu: HD replacements stay BC on the GPU
     hd_memory_mode(*dev, o.settings ? &*o.settings : nullptr);   // texpack: HD TEXTURE MEMORY
     std::printf("[b3live] window: feed %s, driver %s, MSAA %dx, present %s, %d frames in flight%s, latency %s\n", o.name.c_str(), dev->driver_name(),
@@ -3315,6 +3337,20 @@ int run_live_window(const LiveOptions& o) {
         const std::uint64_t done_ns = b3live::now_ns();
         if (drawn || frontend) wstats.add(drawn ? 0 : 1, top_ns, loop_ns, cpu_ns, done_ns);
         fps_panel.frame(done_ns);
+#if defined(__ANDROID__)
+        {
+            static std::uint64_t b3fps_log_ns = 0;
+            if (b3fps_log_ns == 0) b3fps_log_ns = done_ns;
+            if (done_ns - b3fps_log_ns >= 2000000000ull) {
+                const FpsStats st = fps_panel.stats(done_ns);
+                const auto vb = b3native::platform::vblank_count();
+                std::fprintf(stderr, "[b3fps] fps=%.1f frame_ms=%.2f vblanks=%llu\n", st.fps, st.frame_ms,
+                             static_cast<unsigned long long>(vb));
+                std::fflush(stderr);
+                b3fps_log_ns = done_ns;
+            }
+        }
+#endif
         if (drawn || frontend) {   // lat1: latch -> submitted frame, plus half a tick of the input's own wait for the latch
             lat_log.frame(ls.feed, f, clock, loop_ns, now, done_ns);
             const double age = clock.latch_age_ms(ls.feed, double(std::min(f.tick, ls.feed.last())) + double(f.alpha), done_ns);
@@ -3478,6 +3514,7 @@ int run_live_window(const LiveOptions& o) {
     dev.reset();
     SDL_DestroyWindow(win);
     SDL_Quit();
+    std::fprintf(stderr, "b3native: run_live_window exit 0\n");
     return 0;
 }
 
