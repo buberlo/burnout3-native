@@ -3149,7 +3149,11 @@ private:
             u = {{2, 0, 0, 0}, {kOff[i][0], kOff[i][1], 0, 0}, {qx, qy, qx, qy}};
             post_pass(cmd, p, t.bq[(k + 1) & 1].t, t.bq[k & 1].t, nullptr, &u, sizeof u, effect_sampler_);
         }
-        SDL_GPUTexture* q = t.bq[0].t;   // after four passes the result is back in bq[0]
+#if defined(__ANDROID__)
+        SDL_GPUTexture* q = t.bq[blur_passes & 1].t;
+#else
+        SDL_GPUTexture* q = t.bq[0].t;
+#endif
         // Blend: over `renders` renders of this Q, P keep^n and Q (1 - keep^n) / (1 - keep); none yet: P = that sum alone
         const float n_r = std::max(0.0f, bl.renders);
         if (!t.bp_valid || n_r > 0 || bl.mode != 0) {
@@ -5409,6 +5413,15 @@ private:
         static const bool lean_env = std::getenv("B3_BLOOM_LEAN") != nullptr;
         const bool lean_on = bloom_lean_ >= 0 ? bloom_lean_ != 0 : lean_env;   // fifauto: B3_PERF_BISECT's step
         const bool lean = bloom && msaa_ > 1 && !fp.post_game && lean_on && !motion && !rr && post_lean_fs_ && ensure_bloom_src(t);
+        const bool bloom_break = bloom && !lean && !android_defer_bloom;
+#if defined(__ANDROID__)
+        const bool android_bloom_pending = android_defer_bloom && bloom && !lean;
+        static bool android_defer_bloom_logged = false;
+        if (android_bloom_pending && !android_defer_bloom_logged) {
+            android_defer_bloom_logged = true;
+            SDL_Log("b3gfx: Android deferred bloom: bloom after single sc.scene pass (no bloom break+resume)");
+        }
+#endif
         // night mode (§17): the scene pass ends before the grade (its samples kept, resolved for the grade to read) and
         // resumes with its depth (the grade's sky / world split, the headlight pools, the coronas' depth test)
         const bool night = fp.night.on && night_fs_ && ensure_buf(t.nc, t.w, t.h, "t.nc");
@@ -5435,14 +5448,14 @@ private:
         const bool lamp_sh = night_spot && fp.night.lamp_shadows > 0 && sun_shadow_ready() && lamp_shadow_pass(cmd, fp, items);
         SDL_GPUTexture* const resolve_to = lean ? t.bloom_src : t.scene_resolve;
         if (msaa_ > 1) {
-            ci.store_op = (!lean && (blur || bloom || dof || motion || rr)) || night || ao_split ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_RESOLVE;
+            ci.store_op = (!lean && (blur || bloom_break || dof || motion || rr)) || night || ao_split ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_RESOLVE;
             ci.resolve_texture = night ? t.nc.t : resolve_to;   // night: the part before the grade resolves into its copy
         } else {
             ci.store_op = SDL_GPU_STOREOP_STORE;
         }
         // the depth survives a post pass's break only when the 2D stage after it tests depth (fe2: the World Tour globe's
         // batches, DrawItem::overlay_ztest); otherwise it is not stored (no depth traffic on tile GPUs)
-        const bool keep_depth = overlay && overlay_only != 2 && (blur || bloom || dof || motion) &&
+        const bool keep_depth = overlay && overlay_only != 2 && (blur || bloom_break || dof || motion) &&
                                 std::any_of(items.begin(), items.end(), [](const DrawItem& it) { return it.overlay && it.overlay_ztest; });
         SDL_GPUDepthStencilTargetInfo di{};
         di.texture = t.depth;
@@ -5558,10 +5571,15 @@ private:
                     SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
                 }
             } else if (phase == 6 && bloom && !bloom_done) {   // post1: CB3Bloom::Render, before the sun corona
-                SDL_EndGPURenderPass(pass);
-                SDL_GPUTexture* pb = bloom_chain(cmd, t, fp, msaa_ > 1 ? t.scene_resolve : t.scene);
-                resume();
-                bloom_composite(pb);
+#if defined(__ANDROID__)
+                if (!android_defer_bloom)
+#endif
+                {
+                    SDL_EndGPURenderPass(pass);
+                    SDL_GPUTexture* pb = bloom_chain(cmd, t, fp, msaa_ > 1 ? t.scene_resolve : t.scene);
+                    resume();
+                    bloom_composite(pb);
+                }
             }
             if (phase == 6) draw_sun(pass, cmd, fp, occ_ok, bound);   // water1: after the 3D, before the 2D stage
             if (phase == 6 && blur) {   // water1 / post1: the zoom blur (directional or radial), after the sun corona
@@ -5719,6 +5737,18 @@ private:
             }
         }
         SDL_EndGPURenderPass(pass);
+#if defined(__ANDROID__)
+        if (android_bloom_pending && !bloom_done) {
+            SDL_GPUTexture* pb = bloom_chain(cmd, t, fp, msaa_ > 1 ? t.scene_resolve : t.scene);
+            if (pb) {
+                android_bloom_tex_ = pb;
+                android_bloom_intensity_ = fp.bloom.soft ? fp.bloom.intensity * kBloomSoft : fp.bloom.intensity;
+                android_bloom_soft_ = fp.bloom.soft;
+                android_bloom_gx_ = 1.0f / float(t.bp[t.bp_cur].w);
+                android_bloom_gy_ = 1.0f / float(t.bp[t.bp_cur].h);
+            }
+        }
+#endif
         sh_live_ = false;
         sd_.scene = nullptr;
         t_sd = nullptr;
