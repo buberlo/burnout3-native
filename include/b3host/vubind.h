@@ -71,10 +71,6 @@ bool write_votes(const char* path);
 
 #if B3_VU_BIND
 #define B3VU_INLINE __attribute__((always_inline)) inline
-#elif defined(__GNUC__) && defined(__aarch64__)
-#define B3VU_INLINE __attribute__((always_inline)) inline
-#define B3VU_ENTER(K, M, d, s, t) const ::u_long128& b3vu_base_ = ::b3host::vubind::enter((K), (M), (d), (s), (t))
-#define B3VU_LEAVE(r) ::b3host::vubind::leave(r)
 #else
 #define B3VU_INLINE inline
 #define B3VU_ENTER(K, M, d, s, t) const ::u_long128& b3vu_base_ = (d)

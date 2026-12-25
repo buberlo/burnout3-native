@@ -107,7 +107,7 @@ void hook_guest_phase_begin() {
 
 ScopeTimer::ScopeTimer(void (*sink)(std::uint64_t)) : sink_(sink), t0_(mono_ns()) {}
 ScopeTimer::~ScopeTimer() {
-    if (sink_) sink_(mono_ns() - t0_);
+    if (sink_) sink_(delta_ns(t0_, mono_ns()));
 }
 
 }  // namespace b3port::android_vblank_prof

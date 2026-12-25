@@ -152,6 +152,7 @@ set(B3_RENDER_EXTRA
     "${B3_REPO_ROOT}/android/app/src/main/cpp/android_cpu.cpp"
     "${B3_REPO_ROOT}/android/app/src/main/cpp/android_vblank_prof.cpp"
     "${B3_REPO_ROOT}/android/app/src/main/cpp/android_hotspot.cpp"
+    "${B3_REPO_ROOT}/android/app/src/main/cpp/android_gpu_prof.cpp"
 )
 
 set(B3_ANDROID_RELEASE_CXX -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75 -fomit-frame-pointer -fno-plt -fvisibility=hidden)

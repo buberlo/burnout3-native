@@ -54,6 +54,14 @@ adb logcat -s b3native | rg b3hot
 
 `[b3prof]` uses the AArch64 virtual counter (`cntvct_el0`) on device. Leave `B3_HOT_PROF` unset during benchmark runs.
 
+GPU pass timing (`[b3gpu]`, every 120 frames) is always on in Android builds:
+
+```bash
+adb logcat -s b3native | rg b3gpu
+```
+
+Profile stamp version 5 applies the authentic PS2 look preset (bloom, motion blur, shadows, car reflections, and related options) on first install or when upgrading from an older stamp.
+
 ### Remote automation (no physical input)
 
 Place files in the app user data folder (see `b3native: user_dir=` in logcat). On device, `adb shell run-as com.b3port.burnout3` then edit under that path.

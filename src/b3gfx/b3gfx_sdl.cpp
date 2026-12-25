@@ -36,6 +36,11 @@
 #include "far_bins.h"   // nightdist: the night far tier's screen batches
 #include "shaders_gen.h"
 
+#if defined(__ANDROID__)
+#include "b3port/android_gpu_prof.h"
+#include "b3port/android_vblank_prof.h"
+#endif
+
 // perf3 (include/b3gfx/perf.h): frame timing capture. The SDL_GPU calls that matter are wrapped here, so a pass, a draw, a
 // submit and the waits are counted / timed (B3_PERF_LOG; off: a plain bool test) without touching the code around them.
 namespace {
@@ -644,6 +649,15 @@ public:
             scene_fmt_ = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
         SDL_Log("b3gfx: depth %s scene color %s swap %u", depth_format_ == SDL_GPU_TEXTUREFORMAT_D32_FLOAT ? "D32" : "D24",
                 scene_fmt_ == kSceneFormat ? "RGBA16F" : "RGBA8", unsigned(swap_format_));
+#if defined(__ANDROID__)
+        bloom_fmt_ = SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTURETYPE_2D,
+                                                    SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)
+                         ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
+                         : scene_fmt_;
+        android_bloom_fast_ = bloom_fmt_ != scene_fmt_;
+        SDL_Log("b3gfx: Android bloom buffers %s fast_downsample=%d", bloom_fmt_ == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM ? "RGBA8" : "scene",
+                android_bloom_fast_ ? 1 : 0);
+#endif
         msaa_ = 1;
         for (int s : {8, 4, 2}) {
             if (s > opt.msaa) continue;
@@ -2924,6 +2938,9 @@ private:
     // place; its strips are ordered so each reads pixels it has not written yet [L]) [G that ping-pong is equal]. Its
     // buffer: the GS's half size (game quality) or the output size (PC). Returns the buffer with the result.
     SDL_GPUTexture* zoom_blur_chain(SDL_GPUCommandBuffer* cmd, Targets& t, const FrameParams& fp, const ZoomBlur& z) {
+#if defined(__ANDROID__)
+        const std::uint64_t post_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         std::uint32_t w = t.w, h = t.h;
         if (fp.post_game) game_size(t, 2, w, h);
         if (!ensure_buf(t.zb[0], w, h, "t.zb[0]") || !ensure_buf(t.zb[1], w, h, "t.zb[1]")) return nullptr;
@@ -2945,6 +2962,9 @@ private:
             SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
             SDL_EndGPURenderPass(rp);
         }
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::add_post(b3port::android_vblank_prof::delta_ns(post_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
         return t.zb[1].t;
     }
 
@@ -2988,6 +3008,21 @@ private:
         if (!p) SDL_Log("b3gfx: bloom pipeline: %s", SDL_GetError());
         return p;
     }
+    SDL_GPUGraphicsPipeline* bloom_post_pipeline() {
+        if (bloom_post_pipe_) return bloom_post_pipe_;
+        SDL_GPUColorTargetDescription ct{};
+        ct.format = bloom_fmt_;
+        SDL_GPUGraphicsPipelineCreateInfo pi{};
+        pi.vertex_shader = fsq_vs_;
+        pi.fragment_shader = post_fs_;
+        pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        pi.target_info.color_target_descriptions = &ct;
+        pi.target_info.num_color_targets = 1;
+        bloom_post_pipe_ = SDL_CreateGPUGraphicsPipeline(dev_, &pi);
+        return bloom_post_pipe_;
+    }
     // screenshot_begin: the window's targets that `t` (an offscreen set) stands for this frame (nullptr: none)
     Targets* window_twin(const Targets& t) {
         if (&t == &off_targets_) return &win_targets_;
@@ -2997,13 +3032,24 @@ private:
         return nullptr;
     }
     SDL_GPUTexture* bloom_chain(SDL_GPUCommandBuffer* cmd, Targets& t, const FrameParams& fp, SDL_GPUTexture* src) {
+#if defined(__ANDROID__)
+        const std::uint64_t bloom_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         const auto& bl = fp.bloom;
         std::uint32_t hw, hh, qw, qh;
         game_size(t, 2, hw, hh);
         game_size(t, 4, qw, qh);
-        if (!ensure_buf(t.bh, hw, hh, "t.bh") || !ensure_buf(t.bq[0], qw, qh, "t.bq[0]") || !ensure_buf(t.bq[1], qw, qh, "t.bq[1]")) return nullptr;
+        const bool fast_bloom = android_bloom_fast_ && !fp.post_game;
+        const SDL_GPUTextureFormat bf = bloom_fmt_;
+        if (fast_bloom) {
+            if (!ensure_buf(t.bq[0], qw, qh, "t.bq[0]", bf) || !ensure_buf(t.bq[1], qw, qh, "t.bq[1]", bf)) return nullptr;
+        } else {
+            if (!ensure_buf(t.bh, hw, hh, "t.bh", bf) || !ensure_buf(t.bq[0], qw, qh, "t.bq[0]", bf) ||
+                !ensure_buf(t.bq[1], qw, qh, "t.bq[1]", bf))
+                return nullptr;
+        }
         if (t.bp[0].w != qw || t.bp[0].h != qh || bl.restart) t.bp_valid = false;
-        if (!ensure_buf(t.bp[0], qw, qh, "t.bp[0]") || !ensure_buf(t.bp[1], qw, qh, "t.bp[1]")) return nullptr;
+        if (!ensure_buf(t.bp[0], qw, qh, "t.bp[0]", bf) || !ensure_buf(t.bp[1], qw, qh, "t.bp[1]", bf)) return nullptr;
         if (shot_seed_ && !t.bp_valid && !bl.restart) {   // screenshot_begin: P from the window's (the frame on screen)
             const Targets* wt = window_twin(t);
             if (wt && wt->bp_valid && wt->bp[wt->bp_cur].t && wt->bp[wt->bp_cur].w == qw && wt->bp[wt->bp_cur].h == qh) {
@@ -3015,16 +3061,19 @@ private:
                 }
             }
         }
-        SDL_GPUGraphicsPipeline* p = post_pipeline(false);
+        SDL_GPUGraphicsPipeline* p = bloom_fmt_ == scene_fmt_ ? post_pipeline(false) : bloom_post_pipeline();
         if (!p) return nullptr;
         const float hx = 1.0f / float(hw), hy = 1.0f / float(hh), qx = 1.0f / float(qw), qy = 1.0f / float(qh);
-        // FirstDownsample: game: the H texel's 2 x 2 GS frame pixels (bilinear taps at their centres); PC: n x n taps,
-        // n = the output pixels per H texel (at most 8)
-        const int n = fp.post_game ? 2 : std::clamp(int(std::ceil(float(t.h) / float(hh))), 2, 8);
-        PostUniforms u{{0, float(n), 0, 0}, {bl.c, bl.k1, bl.k2, bl.k3}, {hx, hy, 1.0f / float(t.w), 1.0f / float(t.h)}};
-        post_pass(cmd, p, t.bh.t, src, nullptr, &u, sizeof u, effect_sampler_);
-        u = {{1, 0, 0, 0}, {0, 0, 0, 0}, {qx, qy, hx, hy}};   // SecondDownsample: one bilinear tap = the 2 x 2 average
-        post_pass(cmd, p, t.bq[0].t, t.bh.t, nullptr, &u, sizeof u, effect_sampler_);
+        const int n = fp.post_game ? 2 : std::clamp(int(std::ceil(float(t.w) / float(fast_bloom ? qw : hw))), 2, 8);
+        PostUniforms u{{0, float(n), 0, 0}, {bl.c, bl.k1, bl.k2, bl.k3},
+                     {fast_bloom ? qx : hx, fast_bloom ? qy : hy, 1.0f / float(t.w), 1.0f / float(t.h)}};
+        if (fast_bloom)
+            post_pass(cmd, p, t.bq[0].t, src, nullptr, &u, sizeof u, effect_sampler_);
+        else {
+            post_pass(cmd, p, t.bh.t, src, nullptr, &u, sizeof u, effect_sampler_);
+            u = {{1, 0, 0, 0}, {0, 0, 0, 0}, {qx, qy, hx, hy}};
+            post_pass(cmd, p, t.bq[0].t, t.bh.t, nullptr, &u, sizeof u, effect_sampler_);
+        }
         static const float kOff[4][2] = {{1.5f, 0}, {-1.5f, 0}, {0, 1.5f}, {0, -1.5f}};   // Blur's four passes
         for (int k = 0; k < 4; ++k) {
             u = {{2, 0, 0, 0}, {kOff[k][0], kOff[k][1], 0, 0}, {qx, qy, qx, qy}};
@@ -3046,6 +3095,9 @@ private:
             t.bp_cur = dst;
             t.bp_valid = true;
         }
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::add_bloom(b3port::android_vblank_prof::delta_ns(bloom_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
         return t.bp[t.bp_cur].t;
     }
 
@@ -4273,6 +4325,9 @@ private:
     bool motion_window(const Targets& t) const { return &t == &win_targets_ || &t == &scaled_win_; }
     static int motion_frames(const FrameParams& fp) { return std::clamp(fp.motion.frames, 1, 64); }
     SDL_GPUTexture* motion_chain(SDL_GPUCommandBuffer* cmd, Targets& t, const FrameParams& fp, std::uint64_t sig) {
+#if defined(__ANDROID__)
+        const std::uint64_t motion_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         SDL_GPUGraphicsPipeline* pv = motion_pipeline(0);
         SDL_GPUGraphicsPipeline* pa = motion_pipeline(1);
         MotionUniforms u;
@@ -4283,7 +4338,12 @@ private:
             t.ma_frames = 0;
             t.ma_sig = sig;
         }
-        if (t.ma_frames >= frames) return t.ma.t;   // converged: A as it is
+        if (t.ma_frames >= frames) {
+#if defined(__ANDROID__)
+            b3port::android_gpu_prof::add_motion(b3port::android_vblank_prof::delta_ns(motion_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
+            return t.ma.t;
+        }
         SDL_GPUTexture* src = msaa_ > 1 ? t.scene_resolve : t.scene;
         // the streaks (V), the tile max (V -> Tm), the neighbour max (Tm -> Tn)
         const struct { int mode; SDL_GPUTexture *dst, *in1, *in2; } prep[3] = {
@@ -4323,6 +4383,9 @@ private:
             SDL_EndGPURenderPass(rp);
             ++t.ma_frames;
         } while (!window && t.ma_frames < frames);
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::add_motion(b3port::android_vblank_prof::delta_ns(motion_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
         return t.ma.t;
     }
 
@@ -4689,6 +4752,9 @@ private:
         return true;
     }
     std::uint32_t render_env(int slot, const EnvPass& ep) override {
+#if defined(__ANDROID__)
+        const std::uint64_t refl_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         if (slot < 0 || slot > 1 || ep.face < 8) return kNone;
         EnvTarget& e = env_[slot];
         e.drawn = false;
@@ -4815,6 +4881,9 @@ private:
         } else {
             SDL_SubmitGPUCommandBuffer(cmd);
         }
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::add_refl(b3port::android_vblank_prof::delta_ns(refl_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
         return kEnvWorldBase + std::uint32_t(slot);
     }
 
@@ -4822,6 +4891,9 @@ private:
     // the present pass into `out` (scale and clamp).
     void render(SDL_GPUCommandBuffer* cmd, Targets& t, SDL_GPUTexture* out, SDL_GPUTextureFormat fmt,
                 const FrameParams& fp, const std::vector<DrawItem>& items) {
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::frame_begin();
+#endif
         // gameopts: MIRROR MODE takes the render-scale path (the 3D apart from the 2D stage) at any scale, 100 % included
         mirror_now_ = fp.mirror_x;   // (effective_scale counts its copy in the budget)
         if (fp.mirror_x) mirror_held_ = true;
@@ -4832,9 +4904,17 @@ private:
                 release_targets(scaled_off_);
             }
         }
-        if ((std::fabs(render_scale_ - 1.0f) >= 1e-3f || fp.mirror_x) && render_scaled(cmd, t, out, fmt, fp, items)) return;
+        if ((std::fabs(render_scale_ - 1.0f) >= 1e-3f || fp.mirror_x) && render_scaled(cmd, t, out, fmt, fp, items)) {
+#if defined(__ANDROID__)
+            b3port::android_gpu_prof::frame_end();
+#endif
+            return;
+        }
         render_scene(cmd, t, fp, items, true);
         present(cmd, t, out, fmt, fp);
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::frame_end();
+#endif
     }
 
     // effects2: RENDER SCALE. The 3D picture (the scene, the effects, the post passes, the sun) is drawn into targets at the scale
@@ -5105,6 +5185,9 @@ private:
     // `rows`: the output's height the line width follows (0: this target's; a split-screen view passes the whole output's)
     void render_scene(SDL_GPUCommandBuffer* cmd, Targets& t, const FrameParams& fp, const std::vector<DrawItem>& items, bool overlay,
                       float rows = 0, int overlay_only = 0) {
+#if defined(__ANDROID__)
+        const std::uint64_t scene_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         B3PERF_SCOPE(kCmdScene);
         line_vp_[0] = float(t.w);
         line_vp_[1] = float(t.h);
@@ -5484,8 +5567,11 @@ private:
         }
         SDL_EndGPURenderPass(pass);
         sh_live_ = false;
-        sd_.scene = nullptr;   // scenedepth
+        sd_.scene = nullptr;
         t_sd = nullptr;
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::scene_end(b3port::android_vblank_prof::delta_ns(scene_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
     }
 
     // A window frame that could not be drawn (its targets could not be made: out of memory). The swapchain texture is
@@ -5508,6 +5594,9 @@ private:
 
     // The present pass: the GS frame scaled (PresentDrawBuffer) into `out`
     void present(SDL_GPUCommandBuffer* cmd, Targets& t, SDL_GPUTexture* out, SDL_GPUTextureFormat fmt, const FrameParams& fp) {
+#if defined(__ANDROID__)
+        const std::uint64_t present_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
         B3PERF_SCOPE(kCmdPresent);
         SDL_GPUColorTargetInfo oi{};
         oi.texture = out;
@@ -5529,6 +5618,9 @@ private:
             SDL_DrawGPUPrimitives(pp, 3, 1, 0, 0);
         }
         SDL_EndGPURenderPass(pp);
+#if defined(__ANDROID__)
+        b3port::android_gpu_prof::add_present(b3port::android_vblank_prof::delta_ns(present_t0, b3port::android_vblank_prof::mono_ns()));
+#endif
     }
 
     void update_buffer(SDL_GPUBufferUsageFlags usage, BufferId& id, const void* data, std::size_t bytes) {
@@ -5845,6 +5937,9 @@ private:
     SDL_GPUTextureFormat swap_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
     SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
     SDL_GPUTextureFormat scene_fmt_ = kSceneFormat;
+    SDL_GPUTextureFormat bloom_fmt_ = kSceneFormat;
+    bool android_bloom_fast_ = false;
+    SDL_GPUGraphicsPipeline* bloom_post_pipe_ = nullptr;
     bool gpu_sampler_anisotropy_ = true;
     int msaa_ = 1;
     SDL_GPUGraphicsPipeline* clamp_pipe_ = nullptr;   // clamp_frame

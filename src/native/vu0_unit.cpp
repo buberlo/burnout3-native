@@ -368,7 +368,7 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
         if (masked) regs_out_masked(st_, s, img->masks[e]);
         else regs_out(st_, s);
 #if defined(__ANDROID__)
-        b3port::android_vblank_prof::add_vu0(b3port::android_vblank_prof::mono_ns() - vu0_t0);
+        b3port::android_vblank_prof::add_vu0(b3port::android_vblank_prof::delta_ns(vu0_t0, b3port::android_vblank_prof::mono_ns()));
 #endif
         return;
     }
@@ -427,7 +427,7 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
     if (cap_ && cap_->on) cap_end();
     regs_out(st_, s);
 #if defined(__ANDROID__)
-    b3port::android_vblank_prof::add_vu0(b3port::android_vblank_prof::mono_ns() - vu0_t0);
+    b3port::android_vblank_prof::add_vu0(b3port::android_vblank_prof::delta_ns(vu0_t0, b3port::android_vblank_prof::mono_ns()));
 #endif
 #else
     b3host::fatal("vu0: unreachable: no generated program and no interpreter");
