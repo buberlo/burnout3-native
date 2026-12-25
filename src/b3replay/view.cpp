@@ -2572,7 +2572,7 @@ std::uint32_t View::env_world_map(b3gfx::Device& dev, const Frame& f, const std:
     ep.zfar = env_far;   // reflect2: REFLECTION DISTANCE (100: the game's)
     ep.face = env_face;
 #if defined(__ANDROID__)
-    if (ep.face > 96) ep.face = 96;
+    if (ep.face > 64) ep.face = 64;
 #endif
     // (diagnostics: B3_ENV_FACE_CYCLE=<n> switches 128 / 256 every n maps, as toggling the row live does: render_env's
     // targets are made again at the new size each time)

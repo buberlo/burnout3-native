@@ -188,7 +188,9 @@ target_compile_options(main PRIVATE
 target_compile_definitions(main PRIVATE LUA_USE_LINUX LUA_USE_DLOPEN)
 set_target_properties(main PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
-set_source_files_properties("${B3_REPO_ROOT}/gen/native/vu0/vu0_aot_gen.cpp" PROPERTIES COMPILE_FLAGS "-frounding-math")
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
+    set_source_files_properties("${B3_REPO_ROOT}/gen/native/vu0/vu0_aot_gen.cpp" PROPERTIES COMPILE_FLAGS "-frounding-math")
+endif()
 set_source_files_properties("${B3_REPO_ROOT}/src/b3asset/chd_libchdr.c" PROPERTIES LANGUAGE C COMPILE_OPTIONS "-w")
 
 target_include_directories(main PRIVATE ${B3_INCLUDES})
