@@ -203,6 +203,7 @@ inline bool race_weather_row_wanted() {
 #endif
 #ifdef __ANDROID__
 #include "b3port/android_cpu.h"
+#include "b3port/android_hotspot.h"
 #include "b3port/android_vblank_prof.h"
 #endif
 #include "movie_skip.h"
@@ -1777,9 +1778,6 @@ int main(int argc, char** argv) {
         struct CloseFeed { Render& r; ~CloseFeed() { r.close(5000); } } close_feed{r};
         b3native::install_crash_stack();   // this (the game's) thread reports a stack overflow too
         b3port::name_this_thread("game");   // split2p: the crash report names the faulting thread
-#ifdef __ANDROID__
-        b3port::android_cpu::pin_game_thread();
-#endif
         b3native::sampler::start();   // slowcpu: B3_SAMPLE=<file> (off: nothing)
         struct SamplerEnd { ~SamplerEnd() { b3native::sampler::stop_and_write(); } } sampler_end;
         // the backend, as native_boot sets it up
@@ -1816,6 +1814,13 @@ int main(int argc, char** argv) {
         RenderSink sink;
         sink.fn = audio ? r.audio_push : nullptr;
         b3native::platform::install_rwa_iop(&sink);
+#ifdef __ANDROID__
+        b3port::android_cpu::pin_game_thread();
+        b3port::android_hotspot::start_game_thread_sampler();
+        struct HotStop {
+            ~HotStop() { b3port::android_hotspot::stop_game_thread_sampler(); }
+        } hot_stop;
+#endif
         // spu2thread: the frames of a VBlank FAST LOADING's quiet test reads (a paced loading screen or hidden AUTOSAVE
         // page: fast_load.h, the custom song's hold) reach the host that VBlank; else they may come one VBlank later
         g_pace_for_output = pace;
@@ -3165,6 +3170,7 @@ int main(int argc, char** argv) {
         b3native::platform::add_vblank_hook([&] {
             B3_ANDROID_PROF_HOOK_START();
             const std::uint64_t v = b3native::platform::vblank_count();
+            B3_ANDROID_HOT_REPORT(v);
             // perf3: the game's time between two hooks (emulation: EE, VU, the game's code) and the pacing wait
             const bool perf = r.perf_add && r.perf_on && r.perf_on();
             if (perf && perf_prev_out) r.perf_add(0, std::uint64_t(ns_of(clock::now()) - perf_prev_out));

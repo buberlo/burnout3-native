@@ -105,6 +105,7 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** 
     for (int i = 0; i < argc; ++i) std::fprintf(stderr, "b3native: argv[%d]=%s\n", i, argv[i] ? argv[i] : "");
     prepare_android_env();
     b3port::android_cpu::log_big_cores_and_apply_startup_affinity();
+    std::fprintf(stderr, "b3native: processors=%d\n", b3port::android_cpu::online_processor_count());
     {
         const b3io::UserDirChoice ud = b3io::user_dir_choice();
         std::fprintf(stderr, "b3native: user_dir=%s\n", b3io::u8string(ud.dir).c_str());

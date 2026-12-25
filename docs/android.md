@@ -46,6 +46,12 @@ Example line:
 
 `[b3prof] vbl=600 avg_ms=22.80 (guest=18.10 vu0=1.20 hook=1.50 audio=0.80 wait=1.20)`
 
+Hotspot samples (500 Hz `SIGPROF` on the game thread plus VU0 entry hits) print on the same 600-VBlank cadence as `[b3prof]`:
+
+```bash
+adb logcat -s b3native | rg b3hot
+```
+
 ### Remote automation (no physical input)
 
 Place files in the app user data folder (see `b3native: user_dir=` in logcat). On device, `adb shell run-as com.b3port.burnout3` then edit under that path.

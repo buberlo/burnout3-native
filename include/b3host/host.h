@@ -303,20 +303,52 @@ template <class T>
 B3HOST_HOT_INLINE T load(gaddr address) {
     static_assert(std::is_trivially_copyable_v<T>, "guest loads need a trivially copyable type");
     T value;
+    const Windows& w = detail::g_windows;
+    const std::uint32_t seg = address >> 28;
+    if (seg == 0x0) {
+        const std::uint32_t phys = address & 0x0FFFFFFFu;
+        if (phys <= w.ram_size && sizeof(T) <= w.ram_size - phys) {
+            std::memcpy(&value, w.ram + phys, sizeof(T));
+            return value;
+        }
+    } else if (seg == 0x7) {
+        const std::uint32_t off = address - kScratchpadBase;
+        if (w.scratchpad && off <= kScratchpadSize && sizeof(T) <= kScratchpadSize - off) {
+            std::memcpy(&value, w.scratchpad + off, sizeof(T));
+            return value;
+        }
+    }
     const Decoded d = decode(address, sizeof(T));
-    if (d.region == Region::MainRam) std::memcpy(&value, detail::g_windows.ram + d.offset, sizeof(T));
-    else if (d.region == Region::Scratchpad) std::memcpy(&value, detail::g_windows.scratchpad + d.offset, sizeof(T));
+    if (d.region == Region::MainRam) std::memcpy(&value, w.ram + d.offset, sizeof(T));
+    else if (d.region == Region::Scratchpad) std::memcpy(&value, w.scratchpad + d.offset, sizeof(T));
     else backend().read_slow(address, &value, sizeof(T));
     return value;
 }
 template <class T>
 B3HOST_HOT_INLINE void store(gaddr address, const T& value) {
     static_assert(std::is_trivially_copyable_v<T>, "guest stores need a trivially copyable type");
+    const Windows& w = detail::g_windows;
+    const std::uint32_t seg = address >> 28;
+    if (seg == 0x0) {
+        const std::uint32_t phys = address & 0x0FFFFFFFu;
+        if (phys <= w.ram_size && sizeof(T) <= w.ram_size - phys) {
+            std::memcpy(w.ram + phys, &value, sizeof(T));
+            if (w.record_stores) detail::g_backend->record_store(phys, sizeof(T));
+            return;
+        }
+    } else if (seg == 0x7) {
+        const std::uint32_t off = address - kScratchpadBase;
+        if (w.scratchpad && off <= kScratchpadSize && sizeof(T) <= kScratchpadSize - off) {
+            std::memcpy(w.scratchpad + off, &value, sizeof(T));
+            if (w.record_stores) detail::g_backend->record_store(kScratchpadBase + off, sizeof(T));
+            return;
+        }
+    }
     const Decoded d = decode(address, sizeof(T));
     if (d.region == Region::Other) { backend().write_slow(address, &value, sizeof(T)); return; }
-    std::uint8_t* base = d.region == Region::MainRam ? detail::g_windows.ram : detail::g_windows.scratchpad;
+    std::uint8_t* base = d.region == Region::MainRam ? w.ram : w.scratchpad;
     std::memcpy(base + d.offset, &value, sizeof(T));
-    if (detail::g_windows.record_stores)
+    if (w.record_stores)
         detail::g_backend->record_store(d.region == Region::MainRam ? d.offset : kScratchpadBase + d.offset, sizeof(T));
 }
 // Report a store native code made through a raw host pointer (gp<T>::operator->, memcpy into a window).

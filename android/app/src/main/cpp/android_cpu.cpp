@@ -54,11 +54,39 @@ std::vector<int> big_core_cpus() {
 }
 
 std::vector<int> g_big;
+std::vector<int> g_little;
+int g_proc_count = 0;
 bool g_logged = false;
 
 void ensure_big() {
     if (!g_big.empty()) return;
     g_big = big_core_cpus();
+    g_little.clear();
+    for (int cpu = 0; cpu < 256; ++cpu) {
+        const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(cpu);
+        const int online = read_int_file(base + "/online");
+        if (online == 0) continue;
+        if (online < 0 && cpu >= 8) break;
+        if (std::find(g_big.begin(), g_big.end(), cpu) == g_big.end()) g_little.push_back(cpu);
+    }
+    std::sort(g_little.begin(), g_little.end());
+    if (g_proc_count <= 0) {
+        int count = 0;
+        for (int cpu = 0; cpu < 256; ++cpu) {
+            const std::string base = "/sys/devices/system/cpu/cpu" + std::to_string(cpu);
+            const int online = read_int_file(base + "/online");
+            if (online == 1) ++count;
+            else if (online == 0) continue;
+            else if (cpu == 0) ++count;
+            else {
+                const std::string prev = "/sys/devices/system/cpu/cpu" + std::to_string(cpu - 1);
+                if (read_int_file(prev + "/online") < 0 && read_int_file(prev + "/cpu_capacity") < 0) break;
+                ++count;
+            }
+        }
+        g_proc_count = count > 0 ? count : static_cast<int>(g_big.size() + g_little.size());
+        if (g_proc_count <= 0) g_proc_count = 8;
+    }
 }
 
 bool pin_self_to(int cpu) {
@@ -74,6 +102,11 @@ void try_nice(int delta) {
 }
 
 }  // namespace
+
+int online_processor_count() {
+    ensure_big();
+    return g_proc_count > 0 ? g_proc_count : 8;
+}
 
 void log_big_cores_and_apply_startup_affinity() {
     ensure_big();
@@ -99,6 +132,28 @@ void pin_game_thread() {
     const bool ok = pin_self_to(cpu);
     try_nice(-10);
     std::fprintf(stderr, "b3native: game thread affinity cpu%d nice=-10 %s\n", cpu, ok ? "ok" : "failed");
+    std::fflush(stderr);
+}
+
+void pin_background_thread() {
+    ensure_big();
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int n = 0;
+    for (int cpu : g_little) {
+        CPU_SET(cpu, &set);
+        ++n;
+    }
+    if (n == 0) {
+        for (int cpu = 0; cpu < g_proc_count; ++cpu)
+            if (std::find(g_big.begin(), g_big.end(), cpu) == g_big.end()) {
+                CPU_SET(cpu, &set);
+                ++n;
+            }
+    }
+    if (n == 0) return;
+    if (sched_setaffinity(0, sizeof(set), &set) != 0) return;
+    std::fprintf(stderr, "b3native: background thread affinity %d little cpus\n", n);
     std::fflush(stderr);
 }
 

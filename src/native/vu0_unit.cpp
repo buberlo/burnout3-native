@@ -1,6 +1,7 @@
 // vu0_unit.cpp -- see vu0_unit.h and platform_vu0.h.
 #include "vu0_unit.h"
 
+#include "b3port/android_hotspot.h"
 #include "vu0_capture.h"
 
 #include "sha256.h"
@@ -26,6 +27,11 @@
 
 namespace b3native {
 namespace {
+
+const bool kVu0EntryStats = [] {
+    const char* e = std::getenv("B3_VU0_STATS");
+    return e && *e == '1';
+}();
 
 std::string hex(std::uint32_t x) {
     char b[16];
@@ -302,8 +308,17 @@ void Vu0Unit::no_program(std::uint32_t entry, std::uint32_t caller_pc, const vu0
 void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc) {
     ++calls_;
     const std::uint32_t e = entry & 511u;
-    const vu0aot::Image* found = aot_lookup();
-    const vu0aot::Image* img = found && e < found->pairs ? found : nullptr;
+    B3_ANDROID_HOT_VU0_ENTRY(e);
+    const vu0aot::Image* found = nullptr;
+    const vu0aot::Image* img = nullptr;
+    if (aot_gen_ == micro_gen_ && aot_image_) {
+        found = aot_image_;
+        if (e < found->pairs) img = found;
+    }
+    if (!found) {
+        found = aot_lookup();
+        img = found && e < found->pairs ? found : nullptr;
+    }
     if (!img) {
         ++uncovered_;
         if (!B3_VU0_INTERP || strict_) no_program(e, caller_pc, found);
@@ -325,19 +340,24 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
         }
         who = who_img_pc_;
     }
-    const std::uint64_t key = (std::uint64_t(who) << 16) | (entry & 0xFFFFu);
-    if (!last_es_ || key != last_key_) {
-        last_es_ = &by_entry_[key];
-        last_key_ = key;
+    EntryStats* es = nullptr;
+    if (kVu0EntryStats) {
+        const std::uint64_t key = (std::uint64_t(who) << 16) | (entry & 0xFFFFu);
+        if (!last_es_ || key != last_key_) {
+            last_es_ = &by_entry_[key];
+            last_key_ = key;
+        }
+        es = last_es_;
+        ++es->calls;
     }
-    EntryStats& es = *last_es_;
-    ++es.calls;
     if (img && aot_ == Aot::kOn) {
         ++generated_;
         const std::uint64_t pairs0 = st_.stats.pairs, flag0 = st_.stats.flag_reads_prelaunch;
         run_generated(*img, st_, data_, e);
-        es.pairs += st_.stats.pairs - pairs0;
-        es.prelaunch_flag_reads += st_.stats.flag_reads_prelaunch - flag0;
+        if (es) {
+            es->pairs += st_.stats.pairs - pairs0;
+            es->prelaunch_flag_reads += st_.stats.flag_reads_prelaunch - flag0;
+        }
         if (cap_ && cap_->on) cap_end();
         if (masked) regs_out_masked(st_, s, img->masks[e]);
         else regs_out(st_, s);
@@ -370,9 +390,11 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
     copy_arch(c, st_);
     st_.tpc = c.tpc;
     std::memcpy(data_, in.mem.w, sizeof data_);
-    es.pairs += c.stats.pairs - pairs0;
-    es.stall_cycles += c.stats.stall_cycles - stall0;
-    es.prelaunch_flag_reads += c.stats.flag_reads_prelaunch - flag0;
+    if (es) {
+        es->pairs += c.stats.pairs - pairs0;
+        es->stall_cycles += c.stats.stall_cycles - stall0;
+        es->prelaunch_flag_reads += c.stats.flag_reads_prelaunch - flag0;
+    }
     if (chk) {
         ++aot_checked_;
         run_generated(*img, *chk, chk_data, e);
@@ -387,7 +409,7 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
             b3host::fatal("vu0: VCALLMS microprogram (hw timing copy) at pair " + std::to_string(entry) + ": " + why);
         in.alt->settle();
         in.alt->tpc = c.tpc;   // (the comparison is of registers, flags and memory)
-        es.stall_cycles += in.alt->stats.stall_cycles - astall0;
+        if (es) es->stall_cycles += in.alt->stats.stall_cycles - astall0;
         const std::string d = first_difference(c, in.mem.w, *in.alt, in.alt_mem.w);
         if (!d.empty() && ++timing_diffs_ <= 20)
             std::fprintf(stderr, "vu0: timing pair vs hw differ: call %llu entry %u from pc %s: %s\n",
