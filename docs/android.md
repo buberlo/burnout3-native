@@ -36,6 +36,16 @@ adb logcat -s b3native SDL
 
 In-race frame rate is logged about every two seconds as `[b3fps]` on stderr (same `b3native` tag).
 
+Per-VBlank CPU phase averages land on stderr every 600 VBlanks as `[b3prof]` (guest / VU0 / gameview hook / audio / pacing wait). Capture with:
+
+```bash
+adb logcat -s b3native | rg b3prof
+```
+
+Example line:
+
+`[b3prof] vbl=600 avg_ms=22.80 (guest=18.10 vu0=1.20 hook=1.50 audio=0.80 wait=1.20)`
+
 ### Remote automation (no physical input)
 
 Place files in the app user data folder (see `b3native: user_dir=` in logcat). On device, `adb shell run-as com.b3port.burnout3` then edit under that path.
@@ -77,7 +87,7 @@ adb install -r /opt/cursor/artifacts/burnout3-rg-rotate-arm64.apk
 
 ## First-run graphics defaults
 
-On first launch (or when `rg_rotate_profile.version` is below the built-in profile version) the port writes `pc_settings.ini` with RG Rotate defaults: native `720×720` render scale, light bloom, road reflections, anisotropic filtering, wide HUD / edge front-end layout, and square-screen fill (no 4:3 letterbox bars when `B3_RG_ROTATE_PROFILE=1`). All options remain editable in PC SETTINGS or the ini file.
+On first launch (or when `rg_rotate_profile.version` is below the built-in profile version) the port writes `pc_settings.ini` with RG Rotate defaults (profile v4): `render_scale=85`, MSAA 1, aniso4, bloom and reflections off, wide HUD, `fe_layout=0`, `movie_fill` on, and other low-cost toggles off. Automatic safe mode no longer downgrades settings after an unclean exit (`force-stop`); use `B3_SAFE_MODE=1` or PC SETTINGS safe mode explicitly. All options remain editable in PC SETTINGS or the ini file.
 
 Native code is built as **Release** (`-O3`, `-march=armv8.2-a+dotprod`, `-mtune=cortex-a75`, ThinLTO, stripped `libmain.so`) even though the APK is debuggable for `run-as`. Logcat shows big-core affinity: `b3native: big cores=…`, `game thread affinity`, `render thread affinity`.
 
