@@ -9,7 +9,7 @@
 
 namespace b3settings {
 
-constexpr int kRgRotateProfileVersion = 5;
+constexpr int kRgRotateProfileVersion = 6;
 
 inline void apply_rg_rotate_profile(Settings& s) {
     s.fullscreen = true;
@@ -29,7 +29,7 @@ inline void apply_rg_rotate_profile(Settings& s) {
     s.shadows = true;
     s.sun = true;
     s.sun_shadows = false;
-    s.car_reflections = 1;
+    s.car_reflections = 0;
     s.road_reflections = 0;
     s.reflect_distance = 0;
     s.reflect_detail = 2;

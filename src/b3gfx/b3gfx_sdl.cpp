@@ -695,12 +695,13 @@ public:
                       : scene_fmt_;
         android_depth_sample_ok_ = SDL_GPUTextureSupportsFormat(dev_, depth_format_, SDL_GPU_TEXTURETYPE_2D,
                                                                 SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
-        SDL_Log("b3gfx: Android motion accum %s env color %s env depth %s scene depth sample %d",
+        SDL_Log("b3gfx: Android motion accum %s env color %s env depth %s scene depth sample %d scene %s",
                 android_motion_ma_fmt_ == SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT ? "R11G11B10" : "scene",
                 android_env_color_fmt_ == SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT   ? "R11G11B10"
                 : android_env_color_fmt_ == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM ? "RGBA8"
                                                                                   : "scene",
-                android_env_depth_fmt_ == SDL_GPU_TEXTUREFORMAT_D16_UNORM ? "D16" : "default", android_depth_sample_ok_ ? 1 : 0);
+                android_env_depth_fmt_ == SDL_GPU_TEXTUREFORMAT_D16_UNORM ? "D16" : "default", android_depth_sample_ok_ ? 1 : 0,
+                scene_fmt_ == kSceneFormat ? "RGBA16F" : "RGBA8");
 #endif
         msaa_ = 1;
         for (int s : {8, 4, 2}) {
@@ -3084,54 +3085,6 @@ private:
         android_upscale_swap_pipe_ = SDL_CreateGPUGraphicsPipeline(dev_, &pi);
         return android_upscale_swap_pipe_;
     }
-    SDL_GPUGraphicsPipeline* android_bloom_swap_pipeline() {
-        if (android_bloom_swap_pipe_) return android_bloom_swap_pipe_;
-        if (!window_ || swap_format_ == SDL_GPU_TEXTUREFORMAT_INVALID) return nullptr;
-        SDL_GPUColorTargetDescription ct{};
-        ct.format = swap_format_;
-        auto& bs = ct.blend_state;
-        bs.enable_blend = true;
-        bs.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        bs.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        bs.color_blend_op = SDL_GPU_BLENDOP_ADD;
-        bs.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
-        bs.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-        bs.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-        bs.color_write_mask = SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
-        bs.enable_color_write_mask = true;
-        SDL_GPUGraphicsPipelineCreateInfo pi{};
-        pi.vertex_shader = fsq_vs_;
-        pi.fragment_shader = post_fs_;
-        pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
-        pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
-        pi.target_info.color_target_descriptions = &ct;
-        pi.target_info.num_color_targets = 1;
-        android_bloom_swap_pipe_ = SDL_CreateGPUGraphicsPipeline(dev_, &pi);
-        return android_bloom_swap_pipe_;
-    }
-    void android_apply_deferred_bloom(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* out) {
-        if (!android_bloom_tex_ || !out) return;
-        SDL_GPUColorTargetInfo oi{};
-        oi.texture = out;
-        oi.load_op = SDL_GPU_LOADOP_LOAD;
-        oi.store_op = SDL_GPU_STOREOP_STORE;
-        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &oi, 1, nullptr);
-        if (!pass || !android_bloom_swap_pipeline()) {
-            if (pass) SDL_EndGPURenderPass(pass);
-            return;
-        }
-        SDL_BindGPUGraphicsPipeline(pass, android_bloom_swap_pipe_);
-        const PostUniforms u{{4, 0, android_bloom_soft_ ? 1.0f : 0.0f, 0},
-                             {android_bloom_intensity_, 0, 0, 0},
-                             {0, 0, android_bloom_gx_, android_bloom_gy_}};
-        SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);
-        SDL_GPUTextureSamplerBinding tsb[2] = {{android_bloom_tex_, effect_sampler_}, {android_bloom_tex_, effect_sampler_}};
-        SDL_BindGPUFragmentSamplers(pass, 0, tsb, 2);
-        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-        SDL_EndGPURenderPass(pass);
-        android_bloom_tex_ = nullptr;
-    }
 #endif
     // screenshot_begin: the window's targets that `t` (an offscreen set) stands for this frame (nullptr: none)
     Targets* window_twin(const Targets& t) {
@@ -3186,9 +3139,9 @@ private:
         }
         static const float kOff[4][2] = {{1.5f, 0}, {-1.5f, 0}, {0, 1.5f}, {0, -1.5f}};
 #if defined(__ANDROID__)
-        const int blur_passes = fast_bloom ? 2 : 4;
+        const int blur_passes = fast_bloom ? 1 : 4;
         for (int k = 0; k < blur_passes; ++k) {
-            const int i = fast_bloom ? (k == 0 ? 0 : 2) : k;
+            const int i = fast_bloom ? 0 : k;
 #else
         for (int k = 0; k < 4; ++k) {
             const int i = k;
@@ -5122,12 +5075,17 @@ private:
             bound = cp;
             // perf4: above 100% the box filter's downscale (texel-centre taps: the point sampler), below the upscale as before
             const bool down = scale > 1.0f && !same;
-            const PostUniforms u{{4, 0, down ? 3.0f : sharp_upscale_ && !same ? 2.0f : 0.0f, 0}, {1, kUpscaleSharpen, 0, 0},
+            const bool fused_bloom = android_bloom_tex_ != nullptr;
+            const float upz = down ? 3.0f : sharp_upscale_ && !same ? 2.0f : 0.0f;
+            const PostUniforms u{{4, fused_bloom ? 1.0f : 0.0f, upz, fused_bloom && android_bloom_soft_ ? 1.0f : 0.0f},
+                                 {fused_bloom ? android_bloom_intensity_ : 1.0f, kUpscaleSharpen, fused_bloom ? android_bloom_gx_ : 0.0f,
+                                  fused_bloom ? android_bloom_gy_ : 0.0f},
                                  {1.0f / float(t.w), 1.0f / float(t.h), 1.0f / float(sc.w), 1.0f / float(sc.h)}};
             SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);
             SDL_GPUTexture* src = picture;
             SDL_GPUSampler* smp = down || same ? clamp_sampler_ : overlay_sampler_;
-            SDL_GPUTextureSamplerBinding tsb[2] = {{src, smp}, {src, smp}};
+            SDL_GPUTexture* bloom = fused_bloom ? android_bloom_tex_ : src;
+            SDL_GPUTextureSamplerBinding tsb[2] = {{src, smp}, {bloom, fused_bloom ? effect_sampler_ : smp}};
             SDL_BindGPUFragmentSamplers(pass, 0, tsb, 2);
             SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         }
@@ -5137,10 +5095,12 @@ private:
         BufferId bound_vb = kNone, bound_ib = kNone;
         draw_overlay(pass, cmd, t, fp, items, ld, bound, bound_vb, bound_ib, 2);   // the rest of the 2D stage, at the output's size
         SDL_EndGPURenderPass(pass);
-        if (direct_swap) {
+#if defined(__ANDROID__)
+        android_bloom_tex_ = nullptr;
+#endif
+        if (direct_swap)
             t.shown = true;
-            android_apply_deferred_bloom(cmd, out);
-        } else
+        else
             present(cmd, t, out, fmt, fp);
         return true;
     }
@@ -6143,7 +6103,6 @@ private:
     float android_bloom_gy_ = 0;
     bool android_bloom_soft_ = false;
     SDL_GPUGraphicsPipeline* android_upscale_swap_pipe_ = nullptr;
-    SDL_GPUGraphicsPipeline* android_bloom_swap_pipe_ = nullptr;
     SDL_GPUGraphicsPipeline* bloom_post_pipe_ = nullptr;
     bool gpu_sampler_anisotropy_ = true;
     int msaa_ = 1;
