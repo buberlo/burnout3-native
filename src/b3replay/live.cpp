@@ -2492,6 +2492,8 @@ static bool on_battery_power() {
 }
 
 int run_live_window(const LiveOptions& o) {
+    std::fprintf(stderr, "b3native: run_live_window game=%s driver=%s %dx%d inproc=%d\n", o.game.c_str(), o.driver.c_str(), o.w, o.h,
+                 o.inproc ? 1 : 0);
     StageLog sl;
     sl.enter("SDL_Init");
     // The game's window keeps the focus when this one appears (the player plays there; this window only shows).
@@ -2503,13 +2505,21 @@ int run_live_window(const LiveOptions& o) {
     // pad's trigger motors (read at the joystick subsystem's start: before SDL_Init; only with the row on)
     if (b3port::apply_trigger_rumble_hints(o.settings && o.settings->rumble_triggers))
         std::printf("[b3pad] TRIGGER RUMBLE: SDL's RawInput controller path (the trigger motors of Xbox pads)\n");
-    if (!SDL_Init(SDL_INIT_VIDEO)) { std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        std::fprintf(stderr, "b3native: SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    std::fprintf(stderr, "b3native: SDL_Init ok\n");
     sl.enter("SDL_CreateWindow");
     // test builds: the native game's title carries the build's version (include/b3report/version.h)
     const std::string title_name = o.inproc ? std::string("Burnout 3 (native) ") + b3port::version() : std::string("b3live");
     SDL_Window* win = SDL_CreateWindow((title_name + (o.inproc && o.safe_mode ? " - SAFE MODE" : "")).c_str(), o.w, o.h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                                                              (o.fullscreen ? SDL_WINDOW_FULLSCREEN : 0));
-    if (!win) { std::fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
+    if (!win) {
+        std::fprintf(stderr, "b3native: SDL_CreateWindow failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    std::fprintf(stderr, "b3native: SDL_CreateWindow ok\n");
     if (o.inproc) {   // the game's window: the built-in B3 icon (taskbar, Dock, Alt-Tab)
         if (SDL_Surface* icon = b3port::app_icon_surface()) {
             SDL_SetWindowIcon(win, icon);
@@ -2540,7 +2550,11 @@ int run_live_window(const LiveOptions& o) {
     opt.frames_soft = fif_auto && !(std::getenv("B3_FIF_SOFT") && std::getenv("B3_FIF_SOFT")[0] == '0');
     std::string err;
     auto dev = b3gfx::Device::create(win, opt, &err);
-    if (!dev) { std::fprintf(stderr, "b3gfx: %s\n", err.c_str()); return 1; }
+    if (!dev) {
+        std::fprintf(stderr, "b3native: b3gfx Device::create failed: %s\n", err.c_str());
+        return 1;
+    }
+    std::fprintf(stderr, "b3native: GPU device ok driver=%s msaa=%d present=%s\n", dev->driver_name(), dev->msaa(), dev->present_mode_name());
     b3asset::set_hd_compressed(dev->supports_bc());   // hdgpu: HD replacements stay BC on the GPU
     hd_memory_mode(*dev, o.settings ? &*o.settings : nullptr);   // texpack: HD TEXTURE MEMORY
     std::printf("[b3live] window: feed %s, driver %s, MSAA %dx, present %s, %d frames in flight%s, latency %s\n", o.name.c_str(), dev->driver_name(),
@@ -3478,6 +3492,7 @@ int run_live_window(const LiveOptions& o) {
     dev.reset();
     SDL_DestroyWindow(win);
     SDL_Quit();
+    std::fprintf(stderr, "b3native: run_live_window exit 0\n");
     return 0;
 }
 

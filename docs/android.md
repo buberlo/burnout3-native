@@ -24,6 +24,14 @@ The signed debug APK (suitable for `adb install -r`) is written to:
 
 `/opt/cursor/artifacts/burnout3-rg-rotate-arm64.apk`
 
+## Debugging on device
+
+Release builds are `debuggable` for bring-up: inspect internal storage with `adb shell run-as com.b3port.burnout3`. Native output goes to logcat tag **`b3native`** (stdout/stderr are redirected at startup).
+
+```bash
+adb logcat -s b3native SDL
+```
+
 ## Install on device
 
 1. Copy your ISO to `/sdcard/PS2/Burnout 3 - Takedown (USA).iso` on the device, or set `game_dir` in the app internal storage `b3port/native/launcher.ini` under user data.

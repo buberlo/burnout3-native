@@ -145,6 +145,7 @@ set(B3_RENDER_EXTRA
     "${B3_REPO_ROOT}/src/b3asset/particleshade.cpp"
     "${B3_REPO_ROOT}/src/b3asset/chd_libchdr.c"
     "${B3_REPO_ROOT}/android/app/src/main/cpp/android_entry.cpp"
+    "${B3_REPO_ROOT}/android/app/src/main/cpp/android_stdio_log.cpp"
 )
 
 set(B3_ALL_CPP

@@ -36,6 +36,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            isDebuggable = true
             signingConfig = signingConfigs.getByName("debug")
         }
         debug {

@@ -340,6 +340,10 @@ bool b3gv_native::install(const Options& o, const std::string& exe_dir) {
             const std::string game = !o.game.empty() ? o.game : gd ? *gd : std::string("data/game");
             if (args.find("--game ") == std::string::npos) args = "--game \"" + game + "\" " + args;
             if (o.mode == "window" && args.find("--activate") == std::string::npos) args += " --activate";
+#if defined(__ANDROID__)
+            if (args.find("--size ") == std::string::npos) args += " --size 720x720";
+            if (args.find("--driver ") == std::string::npos) args += " --driver vulkan";
+#endif
         }
         if (o.mode == "offscreen" && args.find("--offscreen-live") == std::string::npos) args += " --offscreen-live build/gameview";
         set_env("B3PORT_RENDER_ARGS", args);

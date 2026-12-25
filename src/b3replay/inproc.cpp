@@ -96,6 +96,7 @@ void render_main() {
     for (std::string& a : g_args) argv.push_back(a.data());
     argv.push_back(nullptr);
     const int rc = b3replay_main(int(argv.size()) - 1, argv.data());
+    std::fprintf(stderr, "b3native: b3replay_main ended rc=%d\n", rc);
     std::printf("[b3render] render thread ended (rc %d)\n", rc);
     std::fflush(stdout);
     g_rc = rc;

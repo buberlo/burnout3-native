@@ -580,6 +580,8 @@ public:
         // d3d12: exactly the driver asked for ("": SDL's choice); Device::create tries the GRAPHICS API's drivers in order
         dev_ = create(opt.driver);
         if (!dev_) return fail(err, "SDL_CreateGPUDevice");
+        if (const char* drv = SDL_GetGPUDeviceDriver(dev_))
+            SDL_Log("b3gfx: GPU driver %s", drv);
         d3d12_ = SDL_GetGPUDeviceDriver(dev_) && std::strcmp(SDL_GetGPUDeviceDriver(dev_), "direct3d12") == 0;   // gh29
         vulkan_ = SDL_GetGPUDeviceDriver(dev_) && std::strcmp(SDL_GetGPUDeviceDriver(dev_), "vulkan") == 0;       // gh32
         // scenedepth: $B3_SCENE_DEPTH, else pc_settings scene_depth, else the backend's default
@@ -606,13 +608,17 @@ public:
         depth_format_ = SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D,
                                                      SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)
                             ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT : SDL_GPU_TEXTUREFORMAT_D24_UNORM;
-        // MSAA: the largest supported count <= requested, for both the swapchain and offscreen formats.
+        scene_fmt_ = kSceneFormat;
+        if (!SDL_GPUTextureSupportsFormat(dev_, kSceneFormat, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET))
+            scene_fmt_ = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        SDL_Log("b3gfx: depth %s scene color %s swap %u", depth_format_ == SDL_GPU_TEXTUREFORMAT_D32_FLOAT ? "D32" : "D24",
+                scene_fmt_ == kSceneFormat ? "RGBA16F" : "RGBA8", unsigned(swap_format_));
         msaa_ = 1;
         for (int s : {8, 4, 2}) {
             if (s > opt.msaa) continue;
             const SDL_GPUSampleCount sc = sample_count(s);
             if ((!window_ || SDL_GPUTextureSupportsSampleCount(dev_, swap_format_, sc)) &&
-                SDL_GPUTextureSupportsSampleCount(dev_, kSceneFormat, sc) &&
+                SDL_GPUTextureSupportsSampleCount(dev_, scene_fmt_, sc) &&
                 SDL_GPUTextureSupportsSampleCount(dev_, depth_format_, sc)) { msaa_ = s; break; }
         }
         // scenedepth: its target at the scene's sample count (else the pre-pass, as off)
@@ -646,8 +652,11 @@ public:
         si.mipmap_mode = opt.point || opt.mip_nearest ? SDL_GPU_SAMPLERMIPMAPMODE_NEAREST : SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
         si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
         si.max_lod = 1000.0f;
-        si.enable_anisotropy = opt.anisotropy > 1.0f;
-        si.max_anisotropy = opt.anisotropy;
+        {
+            float aniso = std::min(std::max(opt.anisotropy, 1.0f), 4.0f);
+            si.enable_anisotropy = aniso > 1.0f;
+            si.max_anisotropy = aniso;
+        }
         sampler_ = SDL_CreateGPUSampler(dev_, &si);
         if (!sampler_) return fail(err, "SDL_CreateGPUSampler");
         SDL_GPUSamplerCreateInfo ci{};
@@ -693,7 +702,7 @@ public:
         warm_pipelines();
         // d3d12: a driver that makes a device but not the track's own pipeline (an old, broken Vulkan driver) fails here,
         // so Device::create tries the next GRAPHICS API (D3D12) instead of a window with nothing in it
-        if (!pipeline(kSceneFormat, Blend::kOpaque, false)) return fail(err, "the first pipelines (the track's opaque pipeline)");
+        if (!pipeline(scene_fmt_, Blend::kOpaque, false)) return fail(err, "the first pipelines (the track's opaque pipeline)");
         // test aid: B3GFX_FAIL_DRIVER=<driver> fails the start-up of that driver here, after its device, window claim,
         // shaders and pipelines exist (Device::create's destroy-and-retry path, run on a working PC)
         if (const char* f = SDL_getenv("B3GFX_FAIL_DRIVER"); f && *f && opt.driver == f) return fail(err, "B3GFX_FAIL_DRIVER (test aid)");
@@ -710,11 +719,11 @@ public:
         if (const char* e = std::getenv("B3_PIPELINE_WARM"); e && e[0] == '0') return;
         const Uint64 t0 = SDL_GetTicksNS();
         for (Blend b : {Blend::kOpaque, Blend::kAlphaTest, Blend::kAlpha})
-            for (bool cull : {false, true}) pipeline(kSceneFormat, b, cull);
-        for (bool cull : {false, true}) pipeline(kSceneFormat, Blend::kAlpha, cull, false, true);   // the post-fog stage (Z written)
-        for (bool cull : {false, true}) pipeline(kSceneFormat, Blend::kAlpha, cull, false, false, nullptr, true);   // whitesky: the clouds
-        for (bool cull : {false, true}) pipeline(kSceneFormat, Blend::kAlpha, cull, false, false, nullptr, false, true);   // nightcover: depth only
-        pipeline(kSceneFormat, Blend::kOpaque, false, true);   // cars
+            for (bool cull : {false, true}) pipeline(scene_fmt_, b, cull);
+        for (bool cull : {false, true}) pipeline(scene_fmt_, Blend::kAlpha, cull, false, true);   // the post-fog stage (Z written)
+        for (bool cull : {false, true}) pipeline(scene_fmt_, Blend::kAlpha, cull, false, false, nullptr, true);   // whitesky: the clouds
+        for (bool cull : {false, true}) pipeline(scene_fmt_, Blend::kAlpha, cull, false, false, nullptr, false, true);   // nightcover: depth only
+        pipeline(scene_fmt_, Blend::kOpaque, false, true);   // cars
         for (int m = 0; m < 3; ++m) effect_pipeline(m);
         line_pipeline();
         clamp_pipeline();
@@ -727,7 +736,7 @@ public:
         post_pipeline(true, false);
         post_pipeline(true, true);
         if (std::getenv("B3_BLOOM_LEAN") && post_lean_fs_) post_pipeline(false, false, true);
-        if (!spec_pipe_) spec_pipe_ = fullscreen_pipeline(kSceneFormat, true);
+        if (!spec_pipe_) spec_pipe_ = fullscreen_pipeline(scene_fmt_, true);
         // nightlights (§17.2): night mode's grade, beams, pools and fixtures, and the depth pre-pass they read (the depth
         // of field's, drawn every night frame: so made here too, not at the first night frame)
         night_pipeline(false);
@@ -901,7 +910,18 @@ public:
             if (SDL_WindowSupportsGPUPresentMode(dev_, window_, SDL_GPU_PRESENTMODE_IMMEDIATE)) mode = SDL_GPU_PRESENTMODE_IMMEDIATE;
             else if (SDL_WindowSupportsGPUPresentMode(dev_, window_, SDL_GPU_PRESENTMODE_MAILBOX)) mode = SDL_GPU_PRESENTMODE_MAILBOX;
         }
-        if (!SDL_SetGPUSwapchainParameters(dev_, window_, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, mode)) return false;
+        auto set_comp = [&](SDL_GPUSwapchainComposition comp) {
+            return SDL_SetGPUSwapchainParameters(dev_, window_, comp, mode);
+        };
+        if (!set_comp(SDL_GPU_SWAPCHAINCOMPOSITION_SDR) && !set_comp(SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR)) {
+            if (want != PresentMode::kVsync) {
+                mode = SDL_GPU_PRESENTMODE_VSYNC;
+                if (!set_comp(SDL_GPU_SWAPCHAINCOMPOSITION_SDR) && !set_comp(SDL_GPU_SWAPCHAINCOMPOSITION_SDR_LINEAR))
+                    return false;
+            } else {
+                return false;
+            }
+        }
         present_ = mode == SDL_GPU_PRESENTMODE_IMMEDIATE ? "immediate" : mode == SDL_GPU_PRESENTMODE_MAILBOX ? "mailbox" : "vsync";
         return true;
     }
@@ -1649,7 +1669,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = night_pipe_[sky ? 1 : 0];
         if (p || !night_fs_) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         ct.blend_state.color_write_mask = SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
         ct.blend_state.enable_color_write_mask = true;
         SDL_GPUGraphicsPipelineCreateInfo pi{};
@@ -1686,7 +1706,7 @@ private:
     SDL_GPUGraphicsPipeline* beam_pipeline() {
         if (beam_pipe_ || !beam_fs_) return beam_pipe_;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         restore_blend(ct);
         SDL_GPUGraphicsPipelineCreateInfo pi{};
         pi.vertex_shader = fsq_vs_;
@@ -1717,7 +1737,7 @@ private:
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_USHORT2, 36},
         };
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         restore_blend(ct);
         SDL_GPUGraphicsPipelineCreateInfo pi{};
         pi.vertex_shader = vs_;
@@ -1753,7 +1773,7 @@ private:
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_USHORT2, 36},
         };
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         restore_blend(ct);
         SDL_GPUGraphicsPipelineCreateInfo pi{};
         pi.vertex_shader = vs_;
@@ -2356,7 +2376,7 @@ private:
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_USHORT2, 36},
         };
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         ct.blend_state.enable_blend = true;
         ct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
         ct.blend_state.dst_color_blendfactor = mode % 3 == 0 ? SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA
@@ -2423,7 +2443,7 @@ private:
     SDL_GPUGraphicsPipeline* clamp_pipeline() {
         if (!clamp_pipe_) {
             SDL_GPUColorTargetDescription ct{};
-            ct.format = kSceneFormat;
+            ct.format = scene_fmt_;
             ct.blend_state.enable_blend = true;
             ct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
             ct.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
@@ -2460,7 +2480,7 @@ private:
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_USHORT2, 36},
         };
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         ct.blend_state.enable_blend = true;
         ct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
         ct.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
@@ -2513,7 +2533,7 @@ private:
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_USHORT2, 36},
         };
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         auto& bs = ct.blend_state;
         bs.enable_blend = true;
         const SDL_GPUBlendFactor cf = c == 1 ? SDL_GPU_BLENDFACTOR_DST_ALPHA : SDL_GPU_BLENDFACTOR_SRC_ALPHA;
@@ -2614,7 +2634,7 @@ private:
     SDL_GPUGraphicsPipeline* sun_pipeline() {
         if (sun_pipe_) return sun_pipe_;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         auto& bs = ct.blend_state;
         bs.enable_blend = true;
         bs.src_color_blendfactor = bs.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
@@ -2737,7 +2757,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = blur_pipe_[composite ? 1 : 0];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (composite) {
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -2823,6 +2843,7 @@ private:
         return tex;
     }
     bool ensure_buf(Targets::Buf& b, std::uint32_t w, std::uint32_t h, const char* name = nullptr, SDL_GPUTextureFormat fmt = kSceneFormat) {
+        if (fmt == kSceneFormat && scene_fmt_ != kSceneFormat) fmt = scene_fmt_;
         w = std::max<std::uint32_t>(1, w);
         h = std::max<std::uint32_t>(1, h);
         if (b.t && b.w == w && b.h == h) return true;
@@ -2905,7 +2926,7 @@ private:
         if (p) return p;
         if (one_draw) composite = false;   // no blend state: the shader adds the glow itself
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (composite) {   // CopyToScreen: Cs + Cd on RGB (ALPHA 0x29 FIX 0x80), frame alpha kept
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -3064,7 +3085,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = dof_pipe_[composite ? 1 : 0];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (composite) {
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -3601,7 +3622,7 @@ private:
     // The receivers' pipelines: pipeline()'s track variants with mesh.frag's SUN_SHADOW variant (blend 0..2, x 2 culled)
     SDL_GPUGraphicsPipeline* recv_pipeline(Blend blend, bool cull) {
         SDL_GPUGraphicsPipeline*& p = sh_recv_pipe_[int(blend) + (cull ? 3 : 0)];
-        if (!p) p = pipeline(kSceneFormat, blend, cull, false, false, sh_recv_fs_);
+        if (!p) p = pipeline(scene_fmt_, blend, cull, false, false, sh_recv_fs_);
         return p;
     }
 
@@ -3623,7 +3644,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = ao_pipe_[k];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (k > 0) {
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -3704,7 +3725,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = haze_pipe_[k];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (k > 0) {
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -3849,7 +3870,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = rr_pipe_[k];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         if (k > 0) {
             auto& bs = ct.blend_state;
             bs.enable_blend = true;
@@ -4044,7 +4065,7 @@ private:
             return nullptr;
         }
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         restore_blend(ct);
         SDL_GPUGraphicsPipelineCreateInfo pi{};
         pi.vertex_shader = fsq_vs_;
@@ -4070,7 +4091,7 @@ private:
         SDL_GPUGraphicsPipeline*& p = motion_pipe_[k];
         if (p) return p;
         SDL_GPUColorTargetDescription ct{};
-        ct.format = kSceneFormat;
+        ct.format = scene_fmt_;
         auto& bs = ct.blend_state;
         if (k == 1) {   // A = mix(A, this frame's gather, 1 / (frames + 1))
             bs.enable_blend = true;
@@ -4283,7 +4304,7 @@ private:
         ti.layer_count_or_depth = 1;
         ti.num_levels = 1;
         ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
-        ti.format = kSceneFormat;
+        ti.format = scene_fmt_;
         ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
         t.bloom_src = create_named(ti, "t.bloom_src");
         return t.bloom_src != nullptr;
@@ -4305,7 +4326,7 @@ private:
         ti.layer_count_or_depth = 1;
         ti.num_levels = 1;
         ti.sample_count = sample_count(msaa_);
-        ti.format = kSceneFormat;
+        ti.format = scene_fmt_;
         ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | (msaa_ > 1 ? 0 : SDL_GPU_TEXTUREUSAGE_SAMPLER);
         t.scene = create_named(ti, "t.scene");
         if (!t.scene) return false;
@@ -4315,7 +4336,7 @@ private:
         if (!t.depth) return false;
         ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
         if (msaa_ > 1) {
-            ti.format = kSceneFormat;
+            ti.format = scene_fmt_;
             ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
             t.scene_resolve = create_named(ti, "t.scene_resolve");
             if (!t.scene_resolve) return false;
@@ -4348,14 +4369,14 @@ private:
         const bool recv = sh_live_ && !occ && !dof && !cover && !rmask && !env_face_ && shading == Shading::kTrack && !it.effect && !it.overlay &&
                           !it.post_fog && !is_line(it) && it.track_type != 2;
         SDL_GPUGraphicsPipeline* p = rmask ? rr_mask_pipeline(game && it.cull)   // roadrefl: the road mask's redraw
-                                   : cover ? pipeline(kSceneFormat, Blend::kAlpha, game && it.cull, false, false, nullptr, false, true)
+                                   : cover ? pipeline(scene_fmt_, Blend::kAlpha, game && it.cull, false, false, nullptr, false, true)
                                    : dof ? dof_depth_pipeline(game && it.cull ? 1 : 0)
                                    : recv ? recv_pipeline(it.blend, it.cull)
                                    : occ ? occ_pipeline(game && it.cull)
                                    : it.overlay ? overlay_pipeline(it.gs_alpha | (it.alpha_only ? 0x100 : 0) | (it.overlay_blend ? 0 : 0x200) |
                                                                    (it.overlay_ztest ? 0x400 : 0) | (it.overlay_zwrite ? 0x800 : 0))
                                    : it.effect ? effect_pipeline(effect_mode(it.gs_alpha) + (mark ? 3 : 0))
-                                   : is_line(it) ? line_pipeline() : pipeline(kSceneFormat, it.blend, game && it.cull, false, it.post_fog, nullptr, keeps_frame_alpha(it));
+                                   : is_line(it) ? line_pipeline() : pipeline(scene_fmt_, it.blend, game && it.cull, false, it.post_fog, nullptr, keeps_frame_alpha(it));
         if (!p) return;
         // scenedepth: the draws the scene depth is made of, as the depth pre-pass draws them (dof_depth_pass): not the 2D,
         // the effects, the sky, or a blended track draw (other than the post-fog stage's, or night_solid's)
@@ -4513,7 +4534,7 @@ private:
 
     void draw_car(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, const FrameParams& fp, const DrawItem& it,
                   SDL_GPUGraphicsPipeline*& bound, BufferId& bound_vb, BufferId& bound_ib, bool dof = false) {
-        SDL_GPUGraphicsPipeline* p = dof ? dof_depth_pipeline(2) : pipeline(kSceneFormat, Blend::kOpaque, false, true);
+        SDL_GPUGraphicsPipeline* p = dof ? dof_depth_pipeline(2) : pipeline(scene_fmt_, Blend::kOpaque, false, true);
         if (!p) return;
         if (sd_.scene && !dof) {   // scenedepth: every car draw writes the depth (as the pre-pass draws them)
             if (!sd_.bound_mask) bound = nullptr;
@@ -4619,7 +4640,7 @@ private:
         ti.layer_count_or_depth = 1;
         ti.num_levels = 1;
         ti.sample_count = sample_count(msaa_);   // the track pipelines' sample count
-        ti.format = kSceneFormat;
+        ti.format = scene_fmt_;
         ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | (msaa_ > 1 ? 0 : SDL_GPU_TEXTUREUSAGE_SAMPLER);
         e.ms = SDL_CreateGPUTexture(dev_, &ti);
         ti.format = depth_format_;
@@ -4627,7 +4648,7 @@ private:
         e.depth = SDL_CreateGPUTexture(dev_, &ti);
         if (msaa_ > 1) {
             ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
-            ti.format = kSceneFormat;
+            ti.format = scene_fmt_;
             ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
             e.res = SDL_CreateGPUTexture(dev_, &ti);
         }
@@ -4796,7 +4817,7 @@ private:
         const float scale = effective_scale(t);
         if (std::fabs(scale - 1.0f) < 1e-3f && !fp.mirror_x) return false;   // perf4: no supersampled target fits: drawn at 100 %
         const std::uint32_t sw = scaled_side(t.w, scale), sh = scaled_side(t.h, scale);
-        if (!ensure_targets(sc, kSceneFormat, sw, sh, false)) {
+        if (!ensure_targets(sc, scene_fmt_, sw, sh, false)) {
             if (scale > 1.0f) {   // perf4: out of GPU memory for the larger set: 100 % for this output size (logged once)
                 release_targets(sc);
                 t.ss_failed = true;
@@ -4982,7 +5003,7 @@ private:
             // effects2: RENDER SCALE: the view's picture at the scale (1: the view's own size, as before), copied up below
             const std::uint32_t vw = scl ? scaled_side(std::uint32_t(px[k].w), vscale) : std::uint32_t(px[k].w);
             const std::uint32_t vh = scl ? scaled_side(std::uint32_t(px[k].h), vscale) : std::uint32_t(px[k].h);
-            if (!ensure_targets(vt[k], kSceneFormat, vw, vh, false)) {
+            if (!ensure_targets(vt[k], scene_fmt_, vw, vh, false)) {
                 if (!(vscale > 1.0f)) return false;
                 // perf4: the supersampled views do not fit: this set at 100% (logged once), the views made again
                 for (std::size_t j = 0; j <= k; ++j) release_targets(vt[j]);
@@ -5353,7 +5374,7 @@ private:
             }
             if (phase == 2) {
                 if (fp.specular[0] <= 0 && fp.specular[1] <= 0 && fp.specular[2] <= 0) continue;
-                if (!spec_pipe_) spec_pipe_ = fullscreen_pipeline(kSceneFormat, true);
+                if (!spec_pipe_) spec_pipe_ = fullscreen_pipeline(scene_fmt_, true);
                 if (!spec_pipe_) continue;
                 SDL_BindGPUGraphicsPipeline(pass, spec_pipe_);
                 bound = spec_pipe_;
@@ -5792,6 +5813,7 @@ private:
     std::uint64_t occ_frames_ = 0, occ_drawn_ = 0, occ_skipped_ = 0;   // perf4: the sun occlusion pass
     SDL_GPUTextureFormat swap_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
     SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+    SDL_GPUTextureFormat scene_fmt_ = kSceneFormat;
     int msaa_ = 1;
     SDL_GPUGraphicsPipeline* clamp_pipe_ = nullptr;   // clamp_frame
     SDL_GPUShader *vs_ = nullptr, *fs_ = nullptr, *fsq_vs_ = nullptr, *spec_fs_ = nullptr, *present_fs_ = nullptr;

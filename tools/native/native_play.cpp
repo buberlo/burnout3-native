@@ -1213,6 +1213,15 @@ int main(int argc, char** argv) {
 #endif
     if (elf.empty()) if (const auto e = b3io::getenv("B3_ELF")) elf = *e;
     if (elf.empty() && !game.empty()) elf = game + "/SLUS_210.50";
+#if defined(__ANDROID__)
+    if (!game.empty()) {
+        const std::string img_err = b3asset::disc::image_error(b3io::u8path(game));
+        std::vector<std::uint8_t> probe;
+        const bool elf_ok = b3asset::disc::read_file(b3io::u8path(elf), probe) && !probe.empty();
+        std::fprintf(stderr, "b3native: disc game=%s elf=%s image_error=%s elf_read=%zu ok=%d\n", game.c_str(), elf.c_str(),
+                     img_err.empty() ? "(none)" : img_err.c_str(), probe.size(), elf_ok ? 1 : 0);
+    }
+#endif
     if (elf.empty() || game.empty()) {
         if (!offscreen)
             tell_user("no game data",
@@ -1690,7 +1699,11 @@ int main(int argc, char** argv) {
             return 2;
         }
         const char* args = std::getenv("B3PORT_RENDER_ARGS");
-        if (r.open(args ? args : "") != 0) { std::fprintf(stderr, "native_play: b3r_open_main failed\n"); return 2; }
+        if (r.open(args ? args : "") != 0) {
+            std::fprintf(stderr, "b3native: b3r_open_main failed args=%s\n", args ? args : "");
+            return 2;
+        }
+        std::fprintf(stderr, "b3native: b3r_open_main ok B3PORT_RENDER_ARGS=%s\n", args ? args : "");
         if (!replay_in) {   // extras: the word the start takes (the extra cars below read it once)
             const std::uint32_t x = extras_wanted();
             std::printf("native_play: extras %08X (%s)%s\n", x, x == 0 ? "none: the game as it shipped" : x == b3settings::kExtrasAll ? "all" : "some",
@@ -4650,7 +4663,9 @@ int main(int argc, char** argv) {
             }
         }
     });
-    const int render_rc = r.run_main();   // returns when the window is closed and the feed has ended
+    std::fprintf(stderr, "b3native: entering b3r_run_main (renderer main loop)\n");
+    const int render_rc = r.run_main();
+    std::fprintf(stderr, "b3native: b3r_run_main finished rc=%d\n", render_rc);
     pthread_join(worker, nullptr);
     watch_stop.store(true);
     watchdog.join();
