@@ -31,8 +31,8 @@ public class GameActivity extends SDLActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             getWindow().setDecorFitsSystemWindows(false);
         }
-        hideSystemUi();
         super.onCreate(savedInstanceState);
+        hideSystemUi();
         requestDiscAccess();
     }
 
@@ -49,8 +49,11 @@ public class GameActivity extends SDLActivity {
     }
 
     private void hideSystemUi() {
+        if (getWindow() == null) return;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        final View decor = getWindow().getDecorView();
+        if (decor == null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             final WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) {
@@ -59,7 +62,6 @@ public class GameActivity extends SDLActivity {
             }
             return;
         }
-        View decor = getWindow().getDecorView();
         decor.setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                         | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
