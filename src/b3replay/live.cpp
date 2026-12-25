@@ -34,6 +34,10 @@
 
 #include <SDL3/SDL.h>
 
+#if defined(__ANDROID__)
+#include "platform.h"
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <functional>
@@ -3333,6 +3337,20 @@ int run_live_window(const LiveOptions& o) {
         const std::uint64_t done_ns = b3live::now_ns();
         if (drawn || frontend) wstats.add(drawn ? 0 : 1, top_ns, loop_ns, cpu_ns, done_ns);
         fps_panel.frame(done_ns);
+#if defined(__ANDROID__)
+        {
+            static std::uint64_t b3fps_log_ns = 0;
+            if (b3fps_log_ns == 0) b3fps_log_ns = done_ns;
+            if (done_ns - b3fps_log_ns >= 2000000000ull) {
+                const FpsStats st = fps_panel.stats(done_ns);
+                const auto vb = b3native::platform::vblank_count();
+                std::fprintf(stderr, "[b3fps] fps=%.1f frame_ms=%.2f vblanks=%llu\n", st.fps, st.frame_ms,
+                             static_cast<unsigned long long>(vb));
+                std::fflush(stderr);
+                b3fps_log_ns = done_ns;
+            }
+        }
+#endif
         if (drawn || frontend) {   // lat1: latch -> submitted frame, plus half a tick of the input's own wait for the latch
             lat_log.frame(ls.feed, f, clock, loop_ns, now, done_ns);
             const double age = clock.latch_age_ms(ls.feed, double(std::min(f.tick, ls.feed.last())) + double(f.alpha), done_ns);

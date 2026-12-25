@@ -8,8 +8,10 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 extern int b3native_play_main(int argc, char** argv);
@@ -21,6 +23,75 @@ void prepare_android_env() {
     setenv("B3_RG_ROTATE_PROFILE", "1", 1);
     b3settings::ensure_rg_rotate_pc_settings();
     if (const char* lib = SDL_GetAndroidInternalStoragePath()) setenv("B3PORT_EXE_DIR", lib, 0);
+}
+
+void trim_in_place(std::string& s) {
+    std::size_t b = 0;
+    while (b < s.size() && (s[b] == ' ' || s[b] == '\t')) ++b;
+    std::size_t e = s.size();
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r')) --e;
+    s = s.substr(b, e - b);
+}
+
+void apply_android_launch_env(const std::filesystem::path& path) {
+    if (!std::filesystem::exists(path)) return;
+    std::ifstream in(path);
+    if (!in) return;
+    std::string line;
+    while (std::getline(in, line)) {
+        trim_in_place(line);
+        if (line.empty() || line[0] == '#') continue;
+        const std::size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        std::string val = line.substr(eq + 1);
+        trim_in_place(key);
+        trim_in_place(val);
+        if (key.empty()) continue;
+        setenv(key.c_str(), val.c_str(), 1);
+        std::fprintf(stderr, "b3native: android_launch.env %s=%s\n", key.c_str(), val.c_str());
+    }
+}
+
+void append_tokens_from_line(std::string_view line, std::vector<std::string>& out) {
+    for (std::size_t i = 0; i < line.size();) {
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        if (i >= line.size()) break;
+        const std::size_t j = line.find_first_of(" \t", i);
+        if (j == std::string_view::npos) {
+            out.emplace_back(line.substr(i));
+            break;
+        }
+        out.emplace_back(line.substr(i, j - i));
+        i = j;
+    }
+}
+
+void append_android_args(const std::filesystem::path& path, std::vector<std::string>& argv_storage) {
+    if (!std::filesystem::exists(path)) return;
+    std::ifstream in(path);
+    if (!in) return;
+    std::string line;
+    while (std::getline(in, line)) {
+        trim_in_place(line);
+        if (line.empty() || line[0] == '#') continue;
+        append_tokens_from_line(line, argv_storage);
+    }
+}
+
+int play_main_with_android_hooks(int argc, char** argv) {
+    const b3io::UserDirChoice ud = b3io::user_dir_choice();
+    apply_android_launch_env(ud.dir / "android_launch.env");
+    std::vector<std::string> storage;
+    storage.reserve(std::size_t(argc) + 16);
+    for (int i = 0; i < argc; ++i) storage.emplace_back(argv[i]);
+    const std::size_t before = storage.size();
+    append_android_args(ud.dir / "android_args.txt", storage);
+    if (storage.size() != before) std::fprintf(stderr, "b3native: android_args.txt added %zu argv entries\n", storage.size() - before);
+    std::vector<char*> ptrs;
+    ptrs.reserve(storage.size());
+    for (std::string& s : storage) ptrs.push_back(s.data());
+    return b3native_play_main(static_cast<int>(ptrs.size()), ptrs.data());
 }
 
 }  // namespace
@@ -40,7 +111,7 @@ extern "C" int SDL_main(int argc, char** argv) {
                     std::filesystem::exists(ini) ? 1 : 0);
     }
     for (;;) {
-        const int rc = b3native_play_main(argc, argv);
+        const int rc = play_main_with_android_hooks(argc, argv);
         std::fprintf(stderr, "b3native: b3native_play_main returned %d\n", rc);
         if (rc != 120) {
             std::fprintf(stderr, "b3native: SDL_main exit rc=%d\n", rc);
