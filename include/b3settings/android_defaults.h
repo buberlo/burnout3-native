@@ -9,7 +9,7 @@
 
 namespace b3settings {
 
-constexpr int kRgRotateProfileVersion = 6;
+constexpr int kRgRotateProfileVersion = 7;
 
 inline void apply_rg_rotate_profile(Settings& s) {
     s.fullscreen = true;
@@ -18,7 +18,7 @@ inline void apply_rg_rotate_profile(Settings& s) {
     s.hud_wide = true;
     s.fe_layout = 0;
     s.movie_fill = true;
-    s.render_scale = 85;
+    s.render_scale = 70;
     s.msaa = 1;
     s.filter = Filter::kAniso4;
     s.bloom = true;
