@@ -118,6 +118,7 @@
 #else
 #include <dlfcn.h>
 #endif
+#include "b3port/render_lib.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -219,16 +220,26 @@ bool open_render(Scene::Render& r, const char* dll) {
     std::fprintf(stderr, "[B3SCENE] in-process renderer %s\n", dll);
     return true;
 #else
-    // pic1: the same C ABI from libb3render.so (src/b3replay/inproc.cpp's ELF exports; the native backend on Linux)
+#if defined(B3_ANDROID_STATIC_RENDER)
+    void* m = b3port::open_renderer_module(dll);
+#else
     void* m = dlopen(dll, RTLD_NOW | RTLD_LOCAL);
+#endif
     if (m == nullptr) { std::fprintf(stderr, "[B3SCENE] B3PORT_RENDER: cannot load %s (%s)\n", dll, dlerror()); return false; }
-    auto open = reinterpret_cast<int (*)(const char*)>(dlsym(m, "b3r_open"));
-    r.want_key = reinterpret_cast<int (*)()>(dlsym(m, "b3r_want_key"));
-    r.submit = reinterpret_cast<int (*)(std::uint32_t, const void*, std::size_t)>(dlsym(m, "b3r_submit"));
-    r.close = reinterpret_cast<int (*)(std::uint32_t)>(dlsym(m, "b3r_close"));
-    r.submit_at = reinterpret_cast<int (*)(std::uint32_t, const void*, std::size_t, std::uint64_t)>(dlsym(m, "b3r_submit_at"));
-    r.perf_on = reinterpret_cast<int (*)()>(dlsym(m, "b3r_perf_on"));
-    r.perf_add = reinterpret_cast<void (*)(int, std::uint64_t)>(dlsym(m, "b3r_perf_add"));
+    auto lookup = [&](const char* name) -> void* {
+#if defined(B3_ANDROID_STATIC_RENDER)
+        return b3port::renderer_symbol(m, name);
+#else
+        return dlsym(m, name);
+#endif
+    };
+    auto open = reinterpret_cast<int (*)(const char*)>(lookup("b3r_open"));
+    r.want_key = reinterpret_cast<int (*)()>(lookup("b3r_want_key"));
+    r.submit = reinterpret_cast<int (*)(std::uint32_t, const void*, std::size_t)>(lookup("b3r_submit"));
+    r.close = reinterpret_cast<int (*)(std::uint32_t)>(lookup("b3r_close"));
+    r.submit_at = reinterpret_cast<int (*)(std::uint32_t, const void*, std::size_t, std::uint64_t)>(lookup("b3r_submit_at"));
+    r.perf_on = reinterpret_cast<int (*)()>(lookup("b3r_perf_on"));
+    r.perf_add = reinterpret_cast<void (*)(int, std::uint64_t)>(lookup("b3r_perf_add"));
     if (!open || !r.want_key || !r.submit || !r.close) { std::fprintf(stderr, "[B3SCENE] B3PORT_RENDER: %s lacks the b3r_ functions\n", dll); return false; }
     const char* args = std::getenv("B3PORT_RENDER_ARGS");
     if (open(args ? args : "") != 0) { std::fprintf(stderr, "[B3SCENE] B3PORT_RENDER: b3r_open failed\n"); return false; }

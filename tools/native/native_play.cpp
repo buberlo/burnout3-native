@@ -264,7 +264,8 @@ b3native::Path3Check g_path3_check;
 #include <dlfcn.h>
 #endif
 #include "b3port/fileio.h"   // fsrobust: UTF-8 paths, arguments and folders
-#include "b3port/user_dir.h"   // portable mode (1.3.0)
+#include "b3port/user_dir.h"
+#include "b3port/render_lib.h"
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -912,7 +913,11 @@ static std::string launcher_game_dir() {
     return {};
 }
 
+#if defined(__ANDROID__)
+int b3native_play_main(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     // robust2: Steam's Flatpak sandbox: the host's data folder when it is reachable (save_store.h), else said in the log
     // (printed now, and again once the run log is open: robust2 review 2, so bug reports carry it)
     std::string sandbox_line;
@@ -1196,10 +1201,16 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
     }
     if (game.empty()) if (const auto g = b3io::getenv("B3_GAME_DIR")) game = *g;   // fsrobust: the wide value
-    if (game.empty() && !offscreen) {   // started directly (not by the launcher): the launcher's choice
+    if (game.empty() && !offscreen) {
         game = launcher_game_dir();
         if (!game.empty()) std::printf("native_play: game data folder from launcher.ini: %s\n", game.c_str());
     }
+#if defined(__ANDROID__)
+    if (game.empty() && !offscreen) {
+        game = "/sdcard/PS2/Burnout 3 - Takedown (USA).iso";
+        std::printf("native_play: using default Android disc image %s\n", game.c_str());
+    }
+#endif
     if (elf.empty()) if (const auto e = b3io::getenv("B3_ELF")) elf = *e;
     if (elf.empty() && !game.empty()) elf = game + "/SLUS_210.50";
     if (elf.empty() || game.empty()) {
@@ -1561,8 +1572,12 @@ int main(int argc, char** argv) {
         }
         auto sym = [m](const char* name) { return reinterpret_cast<void*>(GetProcAddress(m, name)); };
 #else
+#if defined(B3_ANDROID_STATIC_RENDER)
+        void* m = lib ? b3port::open_renderer_module(lib) : nullptr;
+#else
         void* m = lib ? dlopen(lib, RTLD_NOW | RTLD_LOCAL) : nullptr;
-        if (!m) {   // robust2: told in a box too (macOS, Linux), as on Windows
+#endif
+        if (!m) {
             const char* err = dlerror();
             const std::string why = err ? err : "not found";
             std::fprintf(stderr, "native_play: cannot load the renderer %s (%s)\n", lib ? lib : "(none)", why.c_str());
@@ -1573,7 +1588,11 @@ int main(int argc, char** argv) {
                           exe_dir);
             return 2;
         }
-        auto sym = [m](const char* name) { return dlsym(m, name); };
+#if defined(B3_ANDROID_STATIC_RENDER)
+        auto sym = [m](const char* name) -> void* { return b3port::renderer_symbol(m, name); };
+#else
+        auto sym = [m](const char* name) -> void* { return dlsym(m, name); };
+#endif
 #endif
         r.open = reinterpret_cast<int (*)(const char*)>(sym("b3r_open_main"));
         r.run_main = reinterpret_cast<int (*)()>(sym("b3r_run_main"));
@@ -4660,7 +4679,11 @@ int main(int argc, char** argv) {
         // what the normal end's atexit does, first (execv never returns there): the run log's streams back to their
         // originals -- left on its pipe, the new process's first output would meet a pipe with no reader (SIGPIPE)
         b3native::runlog::finish();
-        if (!b3native::relaunch(argv[0], b3native::relaunch_args(args), g_restart_boot_to)) {
+        if (b3native::relaunch(argv[0], b3native::relaunch_args(args), g_restart_boot_to)) {
+#if defined(__ANDROID__)
+            return b3native::kRelaunchExitCode;
+#endif
+        } else {
             std::fprintf(stderr, "native_play: restart: the game could not be started again: start it from the launcher\n");
             if (!offscreen) tell_user("restart", "The game could not be started again: start it from the launcher.", exe_dir);
         }

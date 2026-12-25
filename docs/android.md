@@ -1,0 +1,60 @@
+# Android build (Anbernic RG Rotate)
+
+Native ARM64 build of Burnout 3: Takedown for Android 12 (API 31), aimed at the Anbernic RG Rotate (720×720, Mali-G52 MP2, Tiger T618). The game binary and renderer ship in one `libmain.so`; SDL 3.4.2 drives the window, gamepads, and Vulkan via SDL GPU.
+
+You must supply your own NTSC-U disc image (`SLUS-21050`). The APK does not contain game data.
+
+## Requirements
+
+- Linux host with ~8 GB free disk (Android SDK, NDK, SDL source, and generated object files)
+- JDK 11+
+- `curl`, `unzip`, `python3`
+
+## One-shot build
+
+```bash
+tools/android/setup_sdk.sh
+export ANDROID_SDK_ROOT=build/android/sdk
+export ANDROID_HOME="$ANDROID_SDK_ROOT"
+export B3_SDL3_ROOT=ext/SDL3-3.4.2
+tools/android/build_apk.sh
+```
+
+The signed debug APK (suitable for `adb install -r`) is written to:
+
+`/opt/cursor/artifacts/burnout3-rg-rotate-arm64.apk`
+
+## Install on device
+
+1. Copy your ISO to `/sdcard/PS2/Burnout 3 - Takedown (USA).iso` on the device, or set `game_dir` in the app internal storage `b3port/native/launcher.ini` under user data.
+2. Grant “All files access” when the app prompts (needed for direct ISO reads on Android 12).
+3. Install:
+
+```bash
+adb install -r /opt/cursor/artifacts/burnout3-rg-rotate-arm64.apk
+```
+
+## Project layout
+
+- `android/` — Gradle app (`minSdk` / `targetSdk` 31, `compileSdk` 34 for current AndroidX, ABI `arm64-v8a` only)
+- `android/app/src/main/cpp/CMakeLists.txt` — links `native_play`, renderer (`b3render` objects), and `gen/native` units
+- `tools/android/setup_sdk.sh` — downloads SDK platform 31, NDK r26c, and SDL 3.4.2 into `ext/SDL3-3.4.2`
+
+## First-run graphics defaults
+
+On first launch the port creates `pc_settings.ini` in user data with RG Rotate–friendly settings (`render_scale = 75`, `msaa = 1`, bloom/motion blur/post PC/AO/sun shadows off, low reflections). All options remain editable in PC SETTINGS or the ini file.
+
+## Development notes
+
+- Renderer symbols resolve in-process (`B3_ANDROID_STATIC_RENDER`); no separate `libb3render.so`.
+- Restart after “Apply and restart” in settings uses in-process relaunch (exit code 120), not `execv`.
+- Default disc path when unset: `/sdcard/PS2/Burnout 3 - Takedown (USA).iso`
+
+## Manual Gradle
+
+```bash
+cd android
+./gradlew assembleRelease
+```
+
+Ensure `local.properties` contains `sdk.dir` and `ndk.dir` (created by `setup_sdk.sh`).

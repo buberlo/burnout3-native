@@ -1,6 +1,7 @@
 // gameview_native.cpp -- the game view on the native backend (pic1; header gameview_native.h, docs/native-renderer.md §32).
 #include "gameview_native.h"
-#include "b3port/fileio.h"   // fsrobust
+#include "b3port/fileio.h"
+#include "b3port/render_lib.h"
 #include "render_load.h"
 
 #include "b3gameview/gameview.h"
@@ -323,7 +324,11 @@ bool b3gv_native::install(const Options& o, const std::string& exe_dir) {
         const std::string dir = b3native::render_load::module_dir_utf8();
         const std::string lib = o.lib.empty() ? (dir.empty() ? exe_dir + "/b3render.dll" : dir + "\\b3render.dll") : o.lib;
 #else
+#if defined(__ANDROID__)
+        const std::string lib = o.lib.empty() ? std::string(b3port::kRenderSelf) : o.lib;
+#else
         const std::string lib = o.lib.empty() ? exe_dir + "/libb3render.so" : o.lib;
+#endif
 #endif
         set_env("B3PORT_RENDER", lib);
     }

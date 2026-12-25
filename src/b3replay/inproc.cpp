@@ -126,8 +126,9 @@ B3R_EXPORT int b3r_open(const char* args) {
     // (SDL_VIDEO_DRIVER=dummy in headless runs) does not reach it.
 #ifdef _WIN32
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, offscreen ? "offscreen" : "windows", SDL_HINT_OVERRIDE);
+#elif defined(__ANDROID__)
+    if (offscreen) SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
 #else
-    // pic1: libb3render.so (the native backend off Windows): SDL's own choice for a window (wayland / x11 / cocoa)
     if (offscreen) SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
 #endif
 #ifdef _WIN32
