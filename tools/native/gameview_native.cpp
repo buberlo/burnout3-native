@@ -1,5 +1,6 @@
 // gameview_native.cpp -- the game view on the native backend (pic1; header gameview_native.h, docs/native-renderer.md §32).
 #include "gameview_native.h"
+#include "b3port/android_vblank_prof.h"
 #include "b3port/fileio.h"
 #include "b3port/render_lib.h"
 #include "render_load.h"
@@ -375,6 +376,7 @@ bool b3gv_native::install(const Options& o, const std::string& exe_dir) {
 
 void b3gv_native::poll() {
     if (!g_on) return;
+    B3_ANDROID_PROF_SCOPE_HOOK();
     ++g_poll;
     g_polled = true;
     // mac5: B3NATIVE_POLL_LOG=<first>-<last>: these polls' VBlanks logged (a shot's poll number to the game's time)

@@ -203,6 +203,7 @@ inline bool race_weather_row_wanted() {
 #endif
 #ifdef __ANDROID__
 #include "b3port/android_cpu.h"
+#include "b3port/android_vblank_prof.h"
 #endif
 #include "movie_skip.h"
 #include "pad_context.h"   // padskip
@@ -410,6 +411,7 @@ struct RenderSink : b3audio::AudioSink {
     int last_peak = 0;                // the peak of this VBlank's own frames (fast_load.h: a quiet VBlank)
     void vblank_frames() override { last_peak = 0; }   // spu2thread: a VBlank's pushes may begin with the previous one's
     void push(const std::int16_t* lr, std::size_t n) override {
+        B3_ANDROID_PROF_SCOPE_AUDIO();
         frames += n;
         if (loading) load_frames += n;
         for (std::size_t k = 0; k < 2 * n; k += 2) {
@@ -3161,6 +3163,7 @@ int main(int argc, char** argv) {
                 }
             });
         b3native::platform::add_vblank_hook([&] {
+            B3_ANDROID_PROF_HOOK_START();
             const std::uint64_t v = b3native::platform::vblank_count();
             // perf3: the game's time between two hooks (emulation: EE, VU, the game's code) and the pacing wait
             const bool perf = r.perf_add && r.perf_on && r.perf_on();
@@ -3304,7 +3307,12 @@ int main(int argc, char** argv) {
             if (pace && r.focused && !run_unfocused && !r.focused()) {
                 std::printf("native_play: VBlank %llu: the window lost the focus; the game holds\n", static_cast<unsigned long long>(v));
                 std::fflush(stdout);
-                while (!r.focused() && !r.quit_requested()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                while (!r.focused() && !r.quit_requested()) {
+                    const auto fs0 = clock::now();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    B3_ANDROID_PROF_ADD_WAIT(std::uint64_t(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - fs0).count()));
+                }
                 pacer.hold_ended(ns_of(clock::now()));
                 if (pacer.on) b3gv_native::set_vblank_stamp(std::uint64_t(pacer.stamp_ns()));   // stutter: no poll with the old stamp
                 rate_mark = clock::now();
@@ -3414,7 +3422,10 @@ int main(int argc, char** argv) {
                 unsigned hold = r.feed_hold ? r.feed_hold() : 0;
                 const auto limit = std::chrono::nanoseconds(b3native::FeedWait::kLimitNs);
                 while (r.feed_full() && !r.quit_requested() && clock::now() - moved < limit) {
+                    const auto fs0 = clock::now();
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    B3_ANDROID_PROF_ADD_WAIT(std::uint64_t(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - fs0).count()));
                     if (const unsigned h = r.feed_hold ? r.feed_hold() : hold; h != hold) { hold = h; moved = clock::now(); }
                 }
                 if (r.feed_full() && clock::now() - moved >= limit) {
@@ -3476,6 +3487,7 @@ int main(int argc, char** argv) {
                     b3native::sampler::idle(true);   // slowcpu: the wait is not the game's work
                     struct IdleEnd { ~IdleEnd() { b3native::sampler::idle(false); } } idle_end;
                     const auto due = clock::time_point(std::chrono::duration_cast<clock::duration>(std::chrono::nanoseconds(due_ns)));
+                    const auto wait0 = clock::now();
 #ifdef _WIN32
                     // mac5 (Windows 2026-11-09: the car shook back and forth in a race): Windows' sleeps end on its
                     // timer ticks (1 ms with timeBeginPeriod, else 15.6 ms), so the VBlanks came in bursts and the
@@ -3486,6 +3498,8 @@ int main(int argc, char** argv) {
 #else
                     std::this_thread::sleep_until(due);
 #endif
+                    B3_ANDROID_PROF_ADD_WAIT(std::uint64_t(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - wait0).count()));
                 }
                 // slowcpu: behind real time (a slow CPU's race) -> the renderer draws no faster than the game meanwhile
                 if (!fl.fast && !(pace_from && v < pace_from) && behind.step(v, pacer.behind, pacer.resyncs)) {
@@ -4416,6 +4430,7 @@ int main(int argc, char** argv) {
                 end_reason = "--quit-after";
                 throw PlayEnd(end_reason);
             }
+            B3_ANDROID_PROF_GUEST_BEGIN();
         });
 
         // crt0 as host code (native_boot's order): _InitSys, FlushCache(0), main(argc 0, argv[0] NULL), exit

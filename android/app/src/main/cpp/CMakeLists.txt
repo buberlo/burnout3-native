@@ -150,10 +150,11 @@ set(B3_RENDER_EXTRA
     "${B3_REPO_ROOT}/android/app/src/main/cpp/android_entry.cpp"
     "${B3_REPO_ROOT}/android/app/src/main/cpp/android_stdio_log.cpp"
     "${B3_REPO_ROOT}/android/app/src/main/cpp/android_cpu.cpp"
+    "${B3_REPO_ROOT}/android/app/src/main/cpp/android_vblank_prof.cpp"
 )
 
-set(B3_ANDROID_RELEASE_CXX -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75)
-set(B3_ANDROID_RELEASE_C -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75)
+set(B3_ANDROID_RELEASE_CXX -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75 -fomit-frame-pointer -fno-plt -fvisibility=hidden)
+set(B3_ANDROID_RELEASE_C -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75 -fomit-frame-pointer -fno-plt -fvisibility=hidden)
 option(B3_ANDROID_THINLTO "ThinLTO for libmain (longer link)" ON)
 if(B3_ANDROID_THINLTO)
     list(APPEND B3_ANDROID_RELEASE_CXX -flto=thin)
@@ -172,6 +173,8 @@ set(B3_ALL_CPP
 
 add_library(main SHARED ${B3_ALL_CPP})
 
+set_source_files_properties(${B3_GEN_UNITS} PROPERTIES COMPILE_OPTIONS "-fno-exceptions;-fno-rtti")
+
 target_compile_options(main PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:${B3_CXX_COMMON}>"
     "$<$<COMPILE_LANGUAGE:CXX>:${B3_ANDROID_RELEASE_CXX}>"
@@ -181,6 +184,7 @@ target_compile_options(main PRIVATE
     "$<$<COMPILE_LANGUAGE:C>:-w>"
 )
 target_compile_definitions(main PRIVATE LUA_USE_LINUX LUA_USE_DLOPEN)
+set_target_properties(main PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 set_source_files_properties("${B3_REPO_ROOT}/gen/native/vu0/vu0_aot_gen.cpp" PROPERTIES COMPILE_FLAGS "-frounding-math")
 set_source_files_properties("${B3_REPO_ROOT}/src/b3asset/chd_libchdr.c" PROPERTIES LANGUAGE C COMPILE_OPTIONS "-w")

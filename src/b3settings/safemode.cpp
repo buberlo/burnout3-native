@@ -59,6 +59,9 @@ StartDecision start_run(const RunState& previous, bool force_safe) {
     d.now.unclean = previous.running ? previous.unclean + 1 : 0;
     d.forced = force_safe;
     d.safe = force_safe || d.now.unclean >= kSafeModeAfter;
+#if defined(__ANDROID__)
+    if (!force_safe) d.safe = false;
+#endif
     return d;
 }
 

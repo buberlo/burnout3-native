@@ -293,9 +293,14 @@ gaddr guest_address(const void* host);
 // The same without the contract check: false (and out = 0) for a host pointer outside the windows.
 bool try_guest_address(const void* host, gaddr& out);
 
-// ---- typed access (the only sanctioned way to write guest memory; reads may also use gp<T>::operator->) ----
+#if defined(__GNUC__) && defined(__aarch64__)
+#define B3HOST_HOT_INLINE __attribute__((always_inline)) inline
+#else
+#define B3HOST_HOT_INLINE inline
+#endif
+
 template <class T>
-inline T load(gaddr address) {
+B3HOST_HOT_INLINE T load(gaddr address) {
     static_assert(std::is_trivially_copyable_v<T>, "guest loads need a trivially copyable type");
     T value;
     const Decoded d = decode(address, sizeof(T));
@@ -305,7 +310,7 @@ inline T load(gaddr address) {
     return value;
 }
 template <class T>
-inline void store(gaddr address, const T& value) {
+B3HOST_HOT_INLINE void store(gaddr address, const T& value) {
     static_assert(std::is_trivially_copyable_v<T>, "guest stores need a trivially copyable type");
     const Decoded d = decode(address, sizeof(T));
     if (d.region == Region::Other) { backend().write_slow(address, &value, sizeof(T)); return; }

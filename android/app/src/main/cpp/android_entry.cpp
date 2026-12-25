@@ -97,9 +97,9 @@ int play_main_with_android_hooks(int argc, char** argv) {
 
 }  // namespace
 
-extern "C" JNIEXPORT int JNI_OnLoad(JavaVM*, void*) { return JNI_VERSION_1_6; }
+extern "C" __attribute__((visibility("default"))) JNIEXPORT int JNI_OnLoad(JavaVM*, void*) { return JNI_VERSION_1_6; }
 
-extern "C" int SDL_main(int argc, char** argv) {
+extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {
     b3port::install_android_stdio_log();
     std::fprintf(stderr, "b3native: SDL_main begin (argc=%d)\n", argc);
     for (int i = 0; i < argc; ++i) std::fprintf(stderr, "b3native: argv[%d]=%s\n", i, argv[i] ? argv[i] : "");
