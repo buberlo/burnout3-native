@@ -2494,6 +2494,10 @@ static bool on_battery_power() {
 int run_live_window(const LiveOptions& o) {
     std::fprintf(stderr, "b3native: run_live_window game=%s driver=%s %dx%d inproc=%d\n", o.game.c_str(), o.driver.c_str(), o.w, o.h,
                  o.inproc ? 1 : 0);
+#if defined(__ANDROID__)
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_VERBOSE);
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_VERBOSE);
+#endif
     StageLog sl;
     sl.enter("SDL_Init");
     // The game's window keeps the focus when this one appears (the player plays there; this window only shows).

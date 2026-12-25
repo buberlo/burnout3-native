@@ -379,6 +379,22 @@ struct CarFragmentUniforms { float env_colour[4], mode[4], to_sun[4], sun_colour
 constexpr float kBloomSoft = 0.6f;
 constexpr float kUpscaleSharpen = 0.35f;   // 1.1 UPSCALING Sharp: post.frag sharp_upscale amount
 constexpr SDL_GPUTextureFormat kSceneFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+
+#if defined(__ANDROID__)
+static void b3gfx_android_verbose_sdl_logs() {
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_VERBOSE);
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_VERBOSE);
+}
+
+static void b3gfx_log_sdl_gpu_drivers() {
+    const int n = SDL_GetNumGPUDrivers();
+    std::fprintf(stderr, "b3native: SDL_GetNumGPUDrivers=%d\n", n);
+    for (int i = 0; i < n; ++i) {
+        const char* d = SDL_GetGPUDriver(i);
+        std::fprintf(stderr, "b3native: SDL_GetGPUDriver(%d)=%s\n", i, d ? d : "(null)");
+    }
+}
+#endif
 constexpr int kMaxTextureSide = 16384;   // create_texture: the largest image side taken
 
 // perf4 (supersampling's budget): the device-local memory of the Vulkan device SDL picked (MB; 0: not known). SDL_GPU does not
@@ -565,15 +581,30 @@ public:
 #if defined(_WIN32)
             SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, true);   // d3d12: shaders_gen.h kDxil
 #endif
-            // rainfreeze (issue #22): $B3_GPU_DEBUG=1 turns SDL's debug mode on (Vulkan: the Khronos validation layer when it
-            // is installed, its messages in the log), to name an invalid use a driver punishes with a device loss
             const bool gpu_debug = opt.debug || [] { const char* e = std::getenv("B3_GPU_DEBUG"); return e && *e == '1'; }();
             if (gpu_debug && !opt.debug) SDL_Log("b3gfx: B3_GPU_DEBUG=1: the GPU device in its debug mode (validation layers when installed)");
             SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, gpu_debug);
             gpu_debug_ = gpu_debug;
+#if defined(__ANDROID__)
+            b3gfx_android_verbose_sdl_logs();
+            SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_VERBOSE_BOOLEAN, true);
+            SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+            SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+            SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+            SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+            gpu_sampler_anisotropy_ = false;
+#endif
             if (!name.empty()) SDL_SetStringProperty(p, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, name.c_str());
             step("SDL_CreateGPUDevice");
+#if defined(__ANDROID__)
+            b3gfx_log_sdl_gpu_drivers();
+            if (!name.empty()) {
+                const bool ok = SDL_GPUSupportsProperties(p);
+                std::fprintf(stderr, "b3native: SDL_GPUSupportsProperties(%s)=%d (%s)\n", name.c_str(), ok ? 1 : 0, SDL_GetError());
+            }
+#endif
             SDL_GPUDevice* d = SDL_CreateGPUDeviceWithProperties(p);
+            if (!d) std::fprintf(stderr, "b3native: SDL_CreateGPUDeviceWithProperties failed (%s)\n", SDL_GetError());
             SDL_DestroyProperties(p);
             return d;
         };
@@ -654,8 +685,8 @@ public:
         si.max_lod = 1000.0f;
         {
             float aniso = std::min(std::max(opt.anisotropy, 1.0f), 4.0f);
-            si.enable_anisotropy = aniso > 1.0f;
-            si.max_anisotropy = aniso;
+            si.enable_anisotropy = gpu_sampler_anisotropy_ && aniso > 1.0f;
+            si.max_anisotropy = si.enable_anisotropy ? aniso : 1.0f;
         }
         sampler_ = SDL_CreateGPUSampler(dev_, &si);
         if (!sampler_) return fail(err, "SDL_CreateGPUSampler");
@@ -5814,6 +5845,7 @@ private:
     SDL_GPUTextureFormat swap_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
     SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
     SDL_GPUTextureFormat scene_fmt_ = kSceneFormat;
+    bool gpu_sampler_anisotropy_ = true;
     int msaa_ = 1;
     SDL_GPUGraphicsPipeline* clamp_pipe_ = nullptr;   // clamp_frame
     SDL_GPUShader *vs_ = nullptr, *fs_ = nullptr, *fsq_vs_ = nullptr, *spec_fs_ = nullptr, *present_fs_ = nullptr;
