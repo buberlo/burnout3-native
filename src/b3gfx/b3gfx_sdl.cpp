@@ -33,6 +33,26 @@
 #include "b3gfx/scene_depth.h"
 #include "b3gfx/upload_batch.h"   // uploadbatch
 #include "b3gfx/driver_order.h"   // d3d12
+
+#if defined(__ANDROID__)
+namespace {
+bool motion_displacement(const b3gfx::FrameParams::Motion& m) {
+    const float c2 = m.cam[0] * m.cam[0] + m.cam[1] * m.cam[1] + m.cam[2] * m.cam[2];
+    if (c2 > 1e-10f) return true;
+    for (int k = 0; k < m.boxes; ++k) {
+        const float v2 = m.box[k].move[0] * m.box[k].move[0] + m.box[k].move[1] * m.box[k].move[1] + m.box[k].move[2] * m.box[k].move[2];
+        if (v2 > 1e-10f) return true;
+    }
+    static constexpr float id[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    auto rot_delta = [](const float* r) {
+        float d = 0;
+        for (int i = 0; i < 9; ++i) d += std::fabs(r[i] - id[i]);
+        return d;
+    };
+    return rot_delta(m.rot_m) > 1e-5f || rot_delta(m.rot_p) > 1e-5f;
+}
+}  // namespace
+#endif
 #include "far_bins.h"   // nightdist: the night far tier's screen batches
 #include "shaders_gen.h"
 
@@ -657,6 +677,19 @@ public:
         android_bloom_fast_ = bloom_fmt_ != scene_fmt_;
         SDL_Log("b3gfx: Android bloom buffers %s fast_downsample=%d", bloom_fmt_ == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM ? "RGBA8" : "scene",
                 android_bloom_fast_ ? 1 : 0);
+        android_motion_ma_fmt_ =
+            SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)
+                ? SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT
+                : scene_fmt_;
+        android_env_depth_fmt_ = SDL_GPUTextureSupportsFormat(dev_, SDL_GPU_TEXTUREFORMAT_D16_UNORM, SDL_GPU_TEXTURETYPE_2D,
+                                                              SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)
+                                     ? SDL_GPU_TEXTUREFORMAT_D16_UNORM
+                                     : depth_format_;
+        android_depth_sample_ok_ = SDL_GPUTextureSupportsFormat(dev_, depth_format_, SDL_GPU_TEXTURETYPE_2D,
+                                                                SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        SDL_Log("b3gfx: Android motion accum %s env depth %s scene depth sample %d",
+                android_motion_ma_fmt_ == SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT ? "R11G11B10" : "scene",
+                android_env_depth_fmt_ == SDL_GPU_TEXTUREFORMAT_D16_UNORM ? "D16" : "default", android_depth_sample_ok_ ? 1 : 0);
 #endif
         msaa_ = 1;
         for (int s : {8, 4, 2}) {
@@ -3023,6 +3056,24 @@ private:
         bloom_post_pipe_ = SDL_CreateGPUGraphicsPipeline(dev_, &pi);
         return bloom_post_pipe_;
     }
+#if defined(__ANDROID__)
+    SDL_GPUGraphicsPipeline* android_upscale_swap_pipeline() {
+        if (android_upscale_swap_pipe_) return android_upscale_swap_pipe_;
+        if (!window_ || swap_format_ == SDL_GPU_TEXTUREFORMAT_INVALID) return nullptr;
+        SDL_GPUColorTargetDescription ct{};
+        ct.format = swap_format_;
+        SDL_GPUGraphicsPipelineCreateInfo pi{};
+        pi.vertex_shader = fsq_vs_;
+        pi.fragment_shader = post_fs_;
+        pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+        pi.target_info.color_target_descriptions = &ct;
+        pi.target_info.num_color_targets = 1;
+        android_upscale_swap_pipe_ = SDL_CreateGPUGraphicsPipeline(dev_, &pi);
+        return android_upscale_swap_pipe_;
+    }
+#endif
     // screenshot_begin: the window's targets that `t` (an offscreen set) stands for this frame (nullptr: none)
     Targets* window_twin(const Targets& t) {
         if (&t == &off_targets_) return &win_targets_;
@@ -4327,6 +4378,10 @@ private:
     SDL_GPUTexture* motion_chain(SDL_GPUCommandBuffer* cmd, Targets& t, const FrameParams& fp, std::uint64_t sig) {
 #if defined(__ANDROID__)
         const std::uint64_t motion_t0 = b3port::android_vblank_prof::mono_ns();
+        if (!motion_displacement(fp.motion)) {
+            b3port::android_gpu_prof::add_motion(b3port::android_vblank_prof::delta_ns(motion_t0, b3port::android_vblank_prof::mono_ns()));
+            return nullptr;
+        }
 #endif
         SDL_GPUGraphicsPipeline* pv = motion_pipeline(0);
         SDL_GPUGraphicsPipeline* pa = motion_pipeline(1);
@@ -4426,6 +4481,9 @@ private:
         if (!t.scene) return false;
         ti.format = depth_format_;
         ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+#if defined(__ANDROID__)
+        if (msaa_ == 1 && android_depth_sample_ok_) ti.usage |= SDL_GPU_TEXTUREUSAGE_SAMPLER;
+#endif
         t.depth = create_named(ti, "t.depth");
         if (!t.depth) return false;
         ti.sample_count = SDL_GPU_SAMPLECOUNT_1;
@@ -4737,7 +4795,12 @@ private:
         ti.format = scene_fmt_;
         ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | (msaa_ > 1 ? 0 : SDL_GPU_TEXTUREUSAGE_SAMPLER);
         e.ms = SDL_CreateGPUTexture(dev_, &ti);
-        ti.format = depth_format_;
+        ti.format =
+#if defined(__ANDROID__)
+            android_env_depth_fmt_;
+#else
+            depth_format_;
+#endif
         ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
         e.depth = SDL_CreateGPUTexture(dev_, &ti);
         if (msaa_ > 1) {
@@ -4941,26 +5004,36 @@ private:
         line_min_ = 1.0f;   // the 3D picture (and the depth-tested 2D) in sc.scene (sc.scene_resolve with MSAA)
         SDL_GPUTexture* picture = mirrored(cmd, sc, fp.mirror_x);   // gameopts: reversed when MIRROR MODE's
         const bool same = sc.w == t.w && sc.h == t.h;   // (MIRROR MODE at 100 %: a plain copy)
+#if defined(__ANDROID__)
+        const bool direct_swap = fmt == swap_format_;
+#else
+        const bool direct_swap = false;
+#endif
         SDL_GPUColorTargetInfo ci{};
         ci.clear_color = SDL_FColor{0, 0, 0, 0};
-        ci.load_op = SDL_GPU_LOADOP_CLEAR;
-        ci.texture = t.scene;
+        ci.load_op = direct_swap ? SDL_GPU_LOADOP_DONT_CARE : SDL_GPU_LOADOP_CLEAR;
+        ci.texture = direct_swap ? out : t.scene;
         if (msaa_ > 1) {
             ci.store_op = SDL_GPU_STOREOP_RESOLVE;
             ci.resolve_texture = t.scene_resolve;
         } else {
             ci.store_op = SDL_GPU_STOREOP_STORE;
         }
-        SDL_GPUDepthStencilTargetInfo di{};
-        di.texture = t.depth;
-        di.clear_depth = 0.0f;
-        di.load_op = SDL_GPU_LOADOP_CLEAR;
-        di.store_op = SDL_GPU_STOREOP_DONT_CARE;
-        di.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-        di.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ci, 1, &di);
+        SDL_GPURenderPass* pass = nullptr;
+        if (direct_swap) {
+            pass = SDL_BeginGPURenderPass(cmd, &ci, 1, nullptr);
+        } else {
+            SDL_GPUDepthStencilTargetInfo di{};
+            di.texture = t.depth;
+            di.clear_depth = 0.0f;
+            di.load_op = SDL_GPU_LOADOP_CLEAR;
+            di.store_op = SDL_GPU_STOREOP_DONT_CARE;
+            di.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+            di.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+            pass = SDL_BeginGPURenderPass(cmd, &ci, 1, &di);
+        }
         SDL_GPUGraphicsPipeline* bound = nullptr;
-        if (SDL_GPUGraphicsPipeline* cp = post_pipeline(true)) {
+        if (SDL_GPUGraphicsPipeline* cp = direct_swap ? android_upscale_swap_pipeline() : post_pipeline(true)) {
             SDL_BindGPUGraphicsPipeline(pass, cp);
             bound = cp;
             // perf4: above 100% the box filter's downscale (texel-centre taps: the point sampler), below the upscale as before
@@ -4980,7 +5053,8 @@ private:
         BufferId bound_vb = kNone, bound_ib = kNone;
         draw_overlay(pass, cmd, t, fp, items, ld, bound, bound_vb, bound_ib, 2);   // the rest of the 2D stage, at the output's size
         SDL_EndGPURenderPass(pass);
-        present(cmd, t, out, fmt, fp);
+        if (direct_swap) t.shown = true;
+        else present(cmd, t, out, fmt, fp);
         return true;
     }
 
@@ -5211,10 +5285,18 @@ private:
         // (nightdepth: in the default mode only night's frames: scene_depth_frame)
         // (roadrefl: ROAD REFLECTIONS' frames as night's: measured on an RTX 4080 SUPER at 3440 x 1440 by day, the scene
         // depth made the frame cheaper with the pass and without it than the pre-pass)
-        const bool sdepth = scene_depth_on_ && scene_depth_frame(scene_depth_mode_, sd_night || fp.road_refl.level > 0) && !sd_.broken &&
+#if defined(__ANDROID__)
+        const bool android_scene_depth = android_depth_sample_ok_ && msaa_ == 1 && scene_depth_on_ && fp.motion.on && !fp.dof.on && fp.surface.ao <= 0 &&
+                                           !sd_night && fp.road_refl.level == 0;
+#else
+        const bool android_scene_depth = false;
+#endif
+        const bool sdepth = !android_scene_depth && scene_depth_on_ && scene_depth_frame(scene_depth_mode_, sd_night || fp.road_refl.level > 0) && !sd_.broken &&
                             (fp.dof.on || fp.surface.ao > 0 || fp.motion.on || sd_night || fp.road_refl.level > 0) &&
                             (fp.surface.ao <= 0 || sd_.blend) && dof_ready() && ensure_scene_depth(t);
-        depth_src_ = sdepth ? (msaa_ > 1 ? (scene_depth_edge() > 0 ? t.sd_fix : t.sd_res) : t.sd) : t.dof_depth;
+        depth_src_ = android_scene_depth ? t.depth
+                   : sdepth ? (msaa_ > 1 ? (scene_depth_edge() > 0 ? t.sd_fix : t.sd_res) : t.sd)
+                            : t.dof_depth;
         const auto depth_fix = [&]() { if (sdepth) scene_depth_fix(cmd, t); };   // (after an end of the scene pass, before a reader)
         // photo2: the depth of field (its pre-pass now, its passes after the zoom blur); off: none of it runs
         DofUniforms dofu{};
@@ -5246,7 +5328,16 @@ private:
         const std::uint64_t msig = fp.motion.on ? motion_sig(t, fp, items) : 0;
         const bool mdone = fp.motion.on && motion_window(t) && msig == t.ma_sig && t.ma_frames >= motion_frames(fp) && t.ma.t;
         bool motion = fp.motion.on && dof_ready() && motion_ready();
-        if (motion && !(ensure_buf(t.mv, t.w, t.h, "t.mv") && ensure_buf(t.ma, t.w, t.h, "t.ma") && ensure_buf(t.mt, mtw, mth, "t.mt") && ensure_buf(t.mn, mtw, mth, "t.mn"))) {
+#if defined(__ANDROID__)
+        if (motion && !motion_displacement(fp.motion)) motion = false;
+#endif
+        if (motion && !(ensure_buf(t.mv, t.w, t.h, "t.mv") &&
+#if defined(__ANDROID__)
+                        ensure_buf(t.ma, t.w, t.h, "t.ma", android_motion_ma_fmt_) &&
+#else
+                        ensure_buf(t.ma, t.w, t.h, "t.ma") &&
+#endif
+                        ensure_buf(t.mt, mtw, mth, "t.mt") && ensure_buf(t.mn, mtw, mth, "t.mn"))) {
             static bool told = false;   // finalfix: a missing blur is diagnosable
             if (!told) {
                 told = true;
@@ -5255,7 +5346,7 @@ private:
             }
             motion = false;
         }
-        motion = motion && (mdone || depth_pass());
+        motion = motion && (mdone || android_scene_depth || depth_pass());
         // SUN SHADOWS: the caster pass (before the scene pass); off: none of it runs and no track draw takes the variant
         const bool sun_shadow = fp.sun_shadow.on && fp.sun_shadow.strength > 0 && sun_shadow_ready() && sun_shadow_pass(cmd, fp, items);
         // MSAA + the PC bloom: the pass before the bloom resolves into bloom_src and does not store its samples; the resumed
@@ -5305,7 +5396,7 @@ private:
         di.texture = t.depth;
         di.clear_depth = 0.0f;  // reverse-Z: far
         di.load_op = SDL_GPU_LOADOP_CLEAR;
-        di.store_op = night || keep_depth || ao_split ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;   // night: the grade's sky / world split; rfix: depth-tested 2D
+        di.store_op = night || keep_depth || ao_split || android_scene_depth ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
         di.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
         di.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
         // scenedepth: every begin of the scene pass below gets the depth target (perf_begin_pass), until the pass is done
@@ -5939,6 +6030,10 @@ private:
     SDL_GPUTextureFormat scene_fmt_ = kSceneFormat;
     SDL_GPUTextureFormat bloom_fmt_ = kSceneFormat;
     bool android_bloom_fast_ = false;
+    bool android_depth_sample_ok_ = false;
+    SDL_GPUTextureFormat android_motion_ma_fmt_ = kSceneFormat;
+    SDL_GPUTextureFormat android_env_depth_fmt_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+    SDL_GPUGraphicsPipeline* android_upscale_swap_pipe_ = nullptr;
     SDL_GPUGraphicsPipeline* bloom_post_pipe_ = nullptr;
     bool gpu_sampler_anisotropy_ = true;
     int msaa_ = 1;

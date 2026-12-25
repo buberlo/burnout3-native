@@ -6,10 +6,13 @@
 namespace b3port::android_vblank_prof {
 
 std::uint64_t mono_ns();
+std::uint64_t mono_ticks();
 inline std::uint64_t delta_ns(std::uint64_t t0, std::uint64_t t1) { return t1 > t0 ? t1 - t0 : 0; }
+inline std::uint64_t delta_ticks(std::uint64_t t0, std::uint64_t t1) { return t1 > t0 ? t1 - t0 : 0; }
 
 void hook_start();
 void add_vu0(std::uint64_t ns);
+void add_vu0_ticks(std::uint64_t ticks);
 void add_hook(std::uint64_t ns);
 void add_audio(std::uint64_t ns);
 void add_wait(std::uint64_t ns);

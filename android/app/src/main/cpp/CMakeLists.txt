@@ -155,8 +155,8 @@ set(B3_RENDER_EXTRA
     "${B3_REPO_ROOT}/android/app/src/main/cpp/android_gpu_prof.cpp"
 )
 
-set(B3_ANDROID_RELEASE_CXX -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75 -fomit-frame-pointer -fno-plt -fvisibility=hidden)
-set(B3_ANDROID_RELEASE_C -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75 -fomit-frame-pointer -fno-plt -fvisibility=hidden)
+set(B3_ANDROID_RELEASE_CXX -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75 -fomit-frame-pointer -fno-plt -fvisibility=hidden -fno-math-errno -ffunction-sections -fdata-sections)
+set(B3_ANDROID_RELEASE_C -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75 -fomit-frame-pointer -fno-plt -fvisibility=hidden -fno-math-errno -ffunction-sections -fdata-sections)
 option(B3_ANDROID_THINLTO "ThinLTO for libmain (longer link)" ON)
 if(B3_ANDROID_THINLTO)
     list(APPEND B3_ANDROID_RELEASE_CXX -flto=thin)

@@ -299,11 +299,54 @@ bool try_guest_address(const void* host, gaddr& out);
 #define B3HOST_HOT_INLINE inline
 #endif
 
+namespace detail {
+#if defined(__ANDROID__)
+inline constexpr bool kRecordStores = false;
+#else
+inline constexpr bool kRecordStores = true;
+#endif
+
+template <class T>
+[[gnu::cold, gnu::noinline]] T load_slow(gaddr address) {
+    T value;
+    const Windows& w = g_windows;
+    const Decoded d = decode(address, sizeof(T));
+    if (d.region == Region::MainRam) std::memcpy(&value, w.ram + d.offset, sizeof(T));
+    else if (d.region == Region::Scratchpad) std::memcpy(&value, w.scratchpad + d.offset, sizeof(T));
+    else backend().read_slow(address, &value, sizeof(T));
+    return value;
+}
+
+template <class T>
+[[gnu::cold, gnu::noinline]] void store_slow(gaddr address, const T& value) {
+    const Windows& w = g_windows;
+    const Decoded d = decode(address, sizeof(T));
+    if (d.region == Region::Other) {
+        backend().write_slow(address, &value, sizeof(T));
+        return;
+    }
+    std::uint8_t* base = d.region == Region::MainRam ? w.ram : w.scratchpad;
+    std::memcpy(base + d.offset, &value, sizeof(T));
+    if (kRecordStores && w.record_stores)
+        g_backend->record_store(d.region == Region::MainRam ? d.offset : kScratchpadBase + d.offset, sizeof(T));
+}
+}  // namespace detail
+
 template <class T>
 B3HOST_HOT_INLINE T load(gaddr address) {
     static_assert(std::is_trivially_copyable_v<T>, "guest loads need a trivially copyable type");
-    T value;
     const Windows& w = detail::g_windows;
+#if defined(__ANDROID__)
+    if (__builtin_expect(address <= 0x02000000u - sizeof(T), 1)) {
+        if (w.ram && address + sizeof(T) <= w.ram_size) {
+            T value;
+            std::memcpy(&value, w.ram + address, sizeof(T));
+            return value;
+        }
+    }
+    return detail::load_slow<T>(address);
+#else
+    T value;
     const std::uint32_t seg = address >> 28;
     if (seg == 0x0) {
         const std::uint32_t phys = address & 0x0FFFFFFFu;
@@ -318,41 +361,46 @@ B3HOST_HOT_INLINE T load(gaddr address) {
             return value;
         }
     }
-    const Decoded d = decode(address, sizeof(T));
-    if (d.region == Region::MainRam) std::memcpy(&value, w.ram + d.offset, sizeof(T));
-    else if (d.region == Region::Scratchpad) std::memcpy(&value, w.scratchpad + d.offset, sizeof(T));
-    else backend().read_slow(address, &value, sizeof(T));
-    return value;
+    return detail::load_slow<T>(address);
+#endif
 }
 template <class T>
 B3HOST_HOT_INLINE void store(gaddr address, const T& value) {
     static_assert(std::is_trivially_copyable_v<T>, "guest stores need a trivially copyable type");
     const Windows& w = detail::g_windows;
+#if defined(__ANDROID__)
+    if (__builtin_expect(address <= 0x02000000u - sizeof(T), 1)) {
+        if (w.ram && address + sizeof(T) <= w.ram_size) {
+            std::memcpy(w.ram + address, &value, sizeof(T));
+            return;
+        }
+    }
+    detail::store_slow(address, value);
+#else
     const std::uint32_t seg = address >> 28;
     if (seg == 0x0) {
         const std::uint32_t phys = address & 0x0FFFFFFFu;
         if (phys <= w.ram_size && sizeof(T) <= w.ram_size - phys) {
             std::memcpy(w.ram + phys, &value, sizeof(T));
-            if (w.record_stores) detail::g_backend->record_store(phys, sizeof(T));
+            if (detail::kRecordStores && w.record_stores) detail::g_backend->record_store(phys, sizeof(T));
             return;
         }
     } else if (seg == 0x7) {
         const std::uint32_t off = address - kScratchpadBase;
         if (w.scratchpad && off <= kScratchpadSize && sizeof(T) <= kScratchpadSize - off) {
             std::memcpy(w.scratchpad + off, &value, sizeof(T));
-            if (w.record_stores) detail::g_backend->record_store(kScratchpadBase + off, sizeof(T));
+            if (detail::kRecordStores && w.record_stores) detail::g_backend->record_store(kScratchpadBase + off, sizeof(T));
             return;
         }
     }
-    const Decoded d = decode(address, sizeof(T));
-    if (d.region == Region::Other) { backend().write_slow(address, &value, sizeof(T)); return; }
-    std::uint8_t* base = d.region == Region::MainRam ? w.ram : w.scratchpad;
-    std::memcpy(base + d.offset, &value, sizeof(T));
-    if (w.record_stores)
-        detail::g_backend->record_store(d.region == Region::MainRam ? d.offset : kScratchpadBase + d.offset, sizeof(T));
+    detail::store_slow(address, value);
+#endif
 }
 // Report a store native code made through a raw host pointer (gp<T>::operator->, memcpy into a window).
 inline void note_store(gaddr address, std::uint32_t len) {
+#if defined(__ANDROID__)
+    if constexpr (!detail::kRecordStores) return;
+#endif
     if (!detail::g_windows.record_stores) return;
     const Decoded d = decode(address, len);
     if (d.region == Region::Other) fatal("b3host::note_store: not a window address");
