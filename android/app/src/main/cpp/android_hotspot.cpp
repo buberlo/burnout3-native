@@ -1,6 +1,7 @@
 #include "b3port/android_hotspot.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
@@ -25,6 +26,11 @@ std::uint64_t g_ring_pc[kRing];
 std::atomic<std::uint64_t> g_vu0_hits[kVu0Bins];
 std::atomic<bool> g_on{false};
 std::uint64_t g_last_ring = 0;
+
+bool hot_prof_enabled() {
+    const char* e = std::getenv("B3_HOT_PROF");
+    return e && e[0] == '1' && !e[1];
+}
 
 void on_prof(int, siginfo_t*, void* ctx) {
     if (!g_on.load(std::memory_order_relaxed)) return;
@@ -59,6 +65,7 @@ void sym_line(std::uint64_t pc, char* buf, std::size_t cap) {
 }  // namespace
 
 void start_game_thread_sampler() {
+    if (!hot_prof_enabled()) return;
     if (g_on.exchange(true)) return;
     struct sigaction sa{};
     sa.sa_sigaction = on_prof;
@@ -81,9 +88,13 @@ void stop_game_thread_sampler() {
     sigaction(SIGPROF, &sa, nullptr);
 }
 
-void note_vu0_entry(std::uint32_t entry) { g_vu0_hits[entry & 511u].fetch_add(1, std::memory_order_relaxed); }
+void note_vu0_entry(std::uint32_t entry) {
+    if (!hot_prof_enabled()) return;
+    g_vu0_hits[entry & 511u].fetch_add(1, std::memory_order_relaxed);
+}
 
 void report_every_600_vblanks(std::uint64_t vblank_index) {
+    if (!hot_prof_enabled()) return;
     if (vblank_index < 600 || (vblank_index % 600) != 0) return;
     const std::uint64_t head = g_ring_head.load();
     const std::uint64_t delta = head > g_last_ring ? head - g_last_ring : 0;

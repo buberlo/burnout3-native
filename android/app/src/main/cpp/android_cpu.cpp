@@ -1,5 +1,7 @@
 #include "b3port/android_cpu.h"
 
+#include "b3host/fenv.h"
+
 #include <sched.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -131,6 +133,15 @@ void pin_game_thread() {
     const int cpu = g_big[0];
     const bool ok = pin_self_to(cpu);
     try_nice(-10);
+#if defined(B3HOST_HAVE_PS2_FLOAT_ENV)
+    static thread_local bool ps2_fpcr = false;
+    if (!ps2_fpcr) {
+        const std::uint64_t saved = b3host::Ps2FloatEnv::read();
+        b3host::Ps2FloatEnv::write((saved & ~b3host::Ps2FloatEnv::kRModeMask) | b3host::Ps2FloatEnv::kRoundTowardZero |
+                                    b3host::Ps2FloatEnv::kFlushToZero);
+        ps2_fpcr = true;
+    }
+#endif
     std::fprintf(stderr, "b3native: game thread affinity cpu%d nice=-10 %s\n", cpu, ok ? "ok" : "failed");
     std::fflush(stderr);
 }

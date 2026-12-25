@@ -46,11 +46,13 @@ Example line:
 
 `[b3prof] vbl=600 avg_ms=22.80 (guest=18.10 vu0=1.20 hook=1.50 audio=0.80 wait=1.20)`
 
-Hotspot samples (500 Hz `SIGPROF` on the game thread plus VU0 entry hits) print on the same 600-VBlank cadence as `[b3prof]`:
+Hotspot samples (`B3_HOT_PROF=1` only: 500 Hz `SIGPROF` on the game thread plus VU0 entry hits) print on the same 600-VBlank cadence as `[b3prof]`:
 
 ```bash
 adb logcat -s b3native | rg b3hot
 ```
+
+`[b3prof]` uses the AArch64 virtual counter (`cntvct_el0`) on device. Leave `B3_HOT_PROF` unset during benchmark runs.
 
 ### Remote automation (no physical input)
 

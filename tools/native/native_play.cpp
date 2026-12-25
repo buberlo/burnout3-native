@@ -1820,6 +1820,8 @@ int main(int argc, char** argv) {
         struct HotStop {
             ~HotStop() { b3port::android_hotspot::stop_game_thread_sampler(); }
         } hot_stop;
+        if (const char* hp = std::getenv("B3_HOT_PROF"); hp && hp[0] == '1' && !hp[1])
+            std::fprintf(stderr, "b3native: B3_HOT_PROF=1 ([b3hot] sampler on; off for benchmarks)\n");
 #endif
         // spu2thread: the frames of a VBlank FAST LOADING's quiet test reads (a paced loading screen or hidden AUTOSAVE
         // page: fast_load.h, the custom song's hold) reach the host that VBlank; else they may come one VBlank later

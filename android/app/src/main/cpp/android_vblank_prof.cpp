@@ -67,9 +67,20 @@ void flush_slice() {
 }  // namespace
 
 std::uint64_t mono_ns() {
+#if defined(__aarch64__)
+    static std::uint64_t freq = [] {
+        std::uint64_t f = 0;
+        __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(f));
+        return f ? f : 19200000ull;
+    }();
+    std::uint64_t ticks = 0;
+    __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(ticks));
+    return ticks * 1000000000ull / freq;
+#else
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return std::uint64_t(ts.tv_sec) * 1000000000ull + std::uint64_t(ts.tv_nsec);
+#endif
 }
 
 void hook_start() {

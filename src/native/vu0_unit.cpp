@@ -2,6 +2,7 @@
 #include "vu0_unit.h"
 
 #include "b3port/android_hotspot.h"
+#include "b3port/android_vblank_prof.h"
 #include "vu0_capture.h"
 
 #include "sha256.h"
@@ -166,9 +167,11 @@ std::string first_difference(const A& a, const std::uint32_t* am, const B& b, co
 
 // rt1: the generated program's float operations on the host's unit (b3fp::vufast / hw: ps2float_hw.h)
 void run_generated(const vu0aot::Image& img, vu0aot::Core& c, std::uint32_t* data, std::uint32_t entry) {
-    [[maybe_unused]] std::optional<b3host::Ps2FloatEnv> fenv;
 #if defined(B3HOST_HAVE_PS2_FLOAT_ENV)
+#if !defined(__ANDROID__)
+    [[maybe_unused]] std::optional<b3host::Ps2FloatEnv> fenv;
     if (b3fp::vufast::kHw) fenv.emplace();
+#endif
 #endif
     if (!img.run(c, data, entry)) b3host::fatal(std::string("vu0: generated program ") + img.name + ": entry " + std::to_string(entry) + " refused");
 }
@@ -306,6 +309,9 @@ void Vu0Unit::no_program(std::uint32_t entry, std::uint32_t caller_pc, const vu0
 }
 
 void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc) {
+#if defined(__ANDROID__)
+    const std::uint64_t vu0_t0 = b3port::android_vblank_prof::mono_ns();
+#endif
     ++calls_;
     const std::uint32_t e = entry & 511u;
     B3_ANDROID_HOT_VU0_ENTRY(e);
@@ -361,6 +367,9 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
         if (cap_ && cap_->on) cap_end();
         if (masked) regs_out_masked(st_, s, img->masks[e]);
         else regs_out(st_, s);
+#if defined(__ANDROID__)
+        b3port::android_vblank_prof::add_vu0(b3port::android_vblank_prof::mono_ns() - vu0_t0);
+#endif
         return;
     }
 #if B3_VU0_INTERP
@@ -417,6 +426,9 @@ void Vu0Unit::call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc
     }
     if (cap_ && cap_->on) cap_end();
     regs_out(st_, s);
+#if defined(__ANDROID__)
+    b3port::android_vblank_prof::add_vu0(b3port::android_vblank_prof::mono_ns() - vu0_t0);
+#endif
 #else
     b3host::fatal("vu0: unreachable: no generated program and no interpreter");
 #endif
