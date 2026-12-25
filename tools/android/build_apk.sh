@@ -25,7 +25,10 @@ SO=$(find app/build/intermediates -path '*/lib/arm64-v8a/libmain.so' 2>/dev/null
 if [ -z "$SO" ]; then SO=$(find app/build -path '*/arm64-v8a/libmain.so' | head -1); fi
 if [ -n "$SO" ]; then
   unzip -l /opt/cursor/artifacts/burnout3-rg-rotate-arm64.apk | rg 'lib/arm64-v8a/' || true
-  aarch64-linux-android31-readelf -d "$SO" 2>/dev/null | rg NEEDED || \
-    "$ANDROID_NDK_HOME/toolchains/llvm/prebuilts/linux-x86_64/bin/llvm-readelf" -d "$SO" | rg NEEDED || true
+  NDK="${ANDROID_NDK_HOME:-${ANDROID_SDK_ROOT:-}/ndk/26.1.10909125}"
+  llvm-readelf -d "$SO" 2>/dev/null | rg NEEDED || \
+    "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -d "$SO" | rg NEEDED || true
+  ls -la "$SO"
+  file "$SO"
 fi
 echo "APK: /opt/cursor/artifacts/burnout3-rg-rotate-arm64.apk"

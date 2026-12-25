@@ -201,6 +201,9 @@ inline bool race_weather_row_wanted() {
 #include <windows.h>
 #include <timeapi.h>
 #endif
+#ifdef __ANDROID__
+#include "b3port/android_cpu.h"
+#endif
 #include "movie_skip.h"
 #include "pad_context.h"   // padskip
 #include "native_fallback.h"
@@ -1077,7 +1080,9 @@ int main(int argc, char** argv) {
             std::string why;
             if (b3native::runlog::start(log, &why)) {
                 b3native::g_crash_flush = &b3native::runlog::crash_flush;
+#if !defined(__ANDROID__)
                 if (record_pad.empty() && replay_pad.empty() && replay_file.empty()) record_pad = b3port::runlog::paths_for_log(log).pads.string();
+#endif
                 b3port::runlog::rotate(log.parent_path());   // the newest kKeepRuns runs stay
             } else {
                 std::fprintf(stderr, "native_play: no run log: %s\n", why.c_str());
@@ -1770,6 +1775,9 @@ int main(int argc, char** argv) {
         struct CloseFeed { Render& r; ~CloseFeed() { r.close(5000); } } close_feed{r};
         b3native::install_crash_stack();   // this (the game's) thread reports a stack overflow too
         b3port::name_this_thread("game");   // split2p: the crash report names the faulting thread
+#ifdef __ANDROID__
+        b3port::android_cpu::pin_game_thread();
+#endif
         b3native::sampler::start();   // slowcpu: B3_SAMPLE=<file> (off: nothing)
         struct SamplerEnd { ~SamplerEnd() { b3native::sampler::stop_and_write(); } } sampler_end;
         // the backend, as native_boot sets it up
@@ -4664,6 +4672,9 @@ int main(int argc, char** argv) {
         }
     });
     std::fprintf(stderr, "b3native: entering b3r_run_main (renderer main loop)\n");
+#ifdef __ANDROID__
+    b3port::android_cpu::pin_render_thread();
+#endif
     const int render_rc = r.run_main();
     std::fprintf(stderr, "b3native: b3r_run_main finished rc=%d\n", render_rc);
     pthread_join(worker, nullptr);

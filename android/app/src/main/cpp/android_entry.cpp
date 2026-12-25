@@ -1,4 +1,5 @@
 #include "b3settings/android_defaults.h"
+#include "b3port/android_cpu.h"
 #include "b3port/android_log.h"
 #include "b3port/user_dir.h"
 
@@ -103,6 +104,7 @@ extern "C" int SDL_main(int argc, char** argv) {
     std::fprintf(stderr, "b3native: SDL_main begin (argc=%d)\n", argc);
     for (int i = 0; i < argc; ++i) std::fprintf(stderr, "b3native: argv[%d]=%s\n", i, argv[i] ? argv[i] : "");
     prepare_android_env();
+    b3port::android_cpu::log_big_cores_and_apply_startup_affinity();
     {
         const b3io::UserDirChoice ud = b3io::user_dir_choice();
         std::fprintf(stderr, "b3native: user_dir=%s\n", b3io::u8string(ud.dir).c_str());

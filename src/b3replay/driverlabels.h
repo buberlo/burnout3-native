@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "capture.h"
+#include "display_box.h"
 
 namespace b3replay {
 
@@ -34,7 +35,8 @@ inline bool driver_label_project(const float vp[16], float aspect, const float w
     float c[4];
     for (int i = 0; i < 4; ++i) c[i] = vp[i] * w[0] + vp[4 + i] * w[1] + vp[8 + i] * w[2] + vp[12 + i];
     if (!(c[3] > 1e-4f)) return false;
-    const float fw = std::min(1.0f, (4.0f / 3.0f) / aspect), fh = std::min(1.0f, aspect / (4.0f / 3.0f));
+    float fw = 0, fh = 0;
+    hud_43_box_fractions(aspect, fw, fh);
     *x = (c[0] / c[3] + fw) / (2.0f * fw / 640.0f);
     *y = (fh - c[1] / c[3]) / (2.0f * fh / 448.0f);
     *depth = c[3];

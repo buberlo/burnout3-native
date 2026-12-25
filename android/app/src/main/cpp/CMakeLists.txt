@@ -50,6 +50,7 @@ set(B3_INCLUDES
     "${B3_REPO_ROOT}/tests"
     "${B3_REPO_ROOT}/tools/native"
     "${B3_REPO_ROOT}/src/b3gfx"
+    "${B3_REPO_ROOT}/src/b3replay"
 )
 
 file(GLOB B3_GEN_UNITS CONFIGURE_DEPENDS "${B3_REPO_ROOT}/gen/native/units/*.cpp")
@@ -148,7 +149,16 @@ set(B3_RENDER_EXTRA
     "${B3_REPO_ROOT}/src/b3asset/chd_libchdr.c"
     "${B3_REPO_ROOT}/android/app/src/main/cpp/android_entry.cpp"
     "${B3_REPO_ROOT}/android/app/src/main/cpp/android_stdio_log.cpp"
+    "${B3_REPO_ROOT}/android/app/src/main/cpp/android_cpu.cpp"
 )
+
+set(B3_ANDROID_RELEASE_CXX -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75)
+set(B3_ANDROID_RELEASE_C -O3 -march=armv8.2-a+dotprod -mtune=cortex-a75)
+option(B3_ANDROID_THINLTO "ThinLTO for libmain (longer link)" ON)
+if(B3_ANDROID_THINLTO)
+    list(APPEND B3_ANDROID_RELEASE_CXX -flto=thin)
+    list(APPEND B3_ANDROID_RELEASE_C -flto=thin)
+endif()
 
 set(B3_ALL_CPP
     ${B3_GEN_UNITS}
@@ -164,10 +174,10 @@ add_library(main SHARED ${B3_ALL_CPP})
 
 target_compile_options(main PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:${B3_CXX_COMMON}>"
-    "$<$<COMPILE_LANGUAGE:CXX>:-O2>"
+    "$<$<COMPILE_LANGUAGE:CXX>:${B3_ANDROID_RELEASE_CXX}>"
     "$<$<COMPILE_LANGUAGE:CXX>:-w>"
     "$<$<COMPILE_LANGUAGE:C>:-std=c17>"
-    "$<$<COMPILE_LANGUAGE:C>:-O2>"
+    "$<$<COMPILE_LANGUAGE:C>:${B3_ANDROID_RELEASE_C}>"
     "$<$<COMPILE_LANGUAGE:C>:-w>"
 )
 target_compile_definitions(main PRIVATE LUA_USE_LINUX LUA_USE_DLOPEN)
@@ -192,7 +202,15 @@ target_link_libraries(main PRIVATE
 target_link_options(main PRIVATE
     -Wl,--gc-sections
     -Wl,-z,max-page-size=16384
+    -fuse-ld=lld
 )
+if(B3_ANDROID_THINLTO)
+    target_link_options(main PRIVATE -flto=thin)
+endif()
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     target_link_options(main PRIVATE -Wl,--strip-all)
 endif()
+
+add_custom_command(TARGET main POST_BUILD
+    COMMAND ${CMAKE_STRIP} --strip-unneeded $<TARGET_FILE:main>
+    COMMENT "strip-unneeded libmain.so")

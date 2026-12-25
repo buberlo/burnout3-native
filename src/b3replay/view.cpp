@@ -19,6 +19,7 @@
 
 #include "globe.h"
 #include "splitlayout.h"   // splitlayout1
+#include "display_box.h"
 #include "b3asset/postfx.h"
 
 #include <algorithm>
@@ -4088,7 +4089,8 @@ void View::hud_list(b3gfx::Device& dev, const std::shared_ptr<const HudFrame>& h
         hud_draw_pieces.assign(hud->draws.size(), {});   // mac5 (menu mouse)
         hud_pieces_frame = hud_in;   // (hudmods: the added draws come after the frame's, so its draws' indexes hold)
         // the 4:3 box: fractions of the output it covers
-        const float fw = std::min(1.0f, (4.0f / 3.0f) / aspect), fh = std::min(1.0f, aspect / (4.0f / 3.0f));
+        float fw = 0, fh = 0;
+        hud_43_box_fractions(aspect, fw, fh);
         // mac5 (remaster-features §3): the button prompts' atlas for the device in use, at the 2D's pixel scale
         const bool prompts = prompts_substituted(prompt_device, prompt_keys);   // remap1: also the PlayStation with moved buttons
         const bool series = series_glyphs && frontend;   // carsel1: the car series' L1 / R1 glyphs (the PlayStation's too)
@@ -5217,7 +5219,8 @@ void View::host_ui_list(b3gfx::Device& dev, const std::shared_ptr<const HostUi>&
         const a11y::ColourFilter colour_filter = a11y::colour_filter(hud_colour_filter);   // accessibility (a11y.h)
         const a11y::Matrix3 filter_m = a11y::daltonize_matrix(colour_filter);
         constexpr float W = 640.0f, H = 448.0f;
-        const float fw = std::min(1.0f, (4.0f / 3.0f) / aspect), fh = std::min(1.0f, aspect / (4.0f / 3.0f));
+        float fw = 0, fh = 0;
+        hud_43_box_fractions(aspect, fw, fh);
         const float sx = 2.0f * fw / W, sy = 2.0f * fh / H;
         const float hx = out_w > 0 ? 1.0f / float(out_w) : 0.5f * sx, hy = out_h > 0 ? 1.0f / float(out_h) : 0.5f * sy;
         const float m[16] = {sx, 0, 0, 0, 0, -sy, 0, 0, 0, 0, 1, 0, -fw + hx, fh - hy, 0.5f, 1};

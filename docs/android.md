@@ -77,7 +77,9 @@ adb install -r /opt/cursor/artifacts/burnout3-rg-rotate-arm64.apk
 
 ## First-run graphics defaults
 
-On first launch the port creates `pc_settings.ini` in user data with RG Rotate–friendly settings (`render_scale = 75`, `msaa = 1`, bloom/motion blur/post PC/AO/sun shadows off, low reflections). All options remain editable in PC SETTINGS or the ini file.
+On first launch (or when `rg_rotate_profile.version` is below the built-in profile version) the port writes `pc_settings.ini` with RG Rotate defaults: native `720×720` render scale, light bloom, road reflections, anisotropic filtering, wide HUD / edge front-end layout, and square-screen fill (no 4:3 letterbox bars when `B3_RG_ROTATE_PROFILE=1`). All options remain editable in PC SETTINGS or the ini file.
+
+Native code is built as **Release** (`-O3`, `-march=armv8.2-a+dotprod`, `-mtune=cortex-a75`, ThinLTO, stripped `libmain.so`) even though the APK is debuggable for `run-as`. Logcat shows big-core affinity: `b3native: big cores=…`, `game thread affinity`, `render thread affinity`.
 
 ## Development notes
 
