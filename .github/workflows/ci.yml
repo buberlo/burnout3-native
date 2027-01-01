@@ -1,7 +1,3 @@
-# CI: the unit tests (`make test`) on every push and pull request. No game data, no decomp: the tests that need the
-# disc, the retail executable or a save card skip themselves (CONTRIBUTING.md lists them), and the committed generated
-# code (gen/) is used as it is. The in-game checks (race_check.sh scenarios, the golden compare) need a disc and are
-# run by the maintainers.
 name: CI
 
 on:
@@ -20,9 +16,6 @@ jobs:
   linux:
     name: Linux (make test)
     runs-on: ubuntu-latest
-    # Ubuntu 26.04 in a container: the same GCC (15) and Python as the maintainers' machines, and the only Ubuntu
-    # release whose archive has SDL 3 (libsdl3-dev 3.4.2, the version the port builds against). The tests use SDL's
-    # headers only (test_input_keys_sdl, test_inproc, test_photomode); no SDL library is linked.
     container: ubuntu:26.04
     timeout-minutes: 60
     steps:
@@ -39,7 +32,7 @@ jobs:
           echo "SDL3 $(pkg-config --modversion sdl3)"
       - name: make test
         run: make test -j"$(nproc)" NPROC="$(nproc)"
-      - name: Upload the build logs on failure
+      - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -50,15 +43,12 @@ jobs:
           if-no-files-found: ignore
 
   macos:
-    name: macOS (make mac-tests)
+    name: macOS (mac-tests + b3launcher)
     runs-on: macos-latest
-    # The Mac subset of the tests (Makefile MAC_TESTS, what tools/mac/test.sh runs) with Apple clang and Homebrew's
-    # SDL 3. A case-insensitive disk (APFS's default), as players' Macs have: the tests probe for it.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install build tools
-        # GNU make 4 (gmake): the Makefile uses $(file ...), which Apple's make 3.81 lacks
         run: brew install make sdl3 pkg-config
       - name: Versions
         run: |
@@ -67,10 +57,9 @@ jobs:
           echo "SDL3 $(pkg-config --modversion sdl3)"
       - name: make mac-tests
         run: gmake CXX=clang++ -j"$(sysctl -n hw.ncpu)" NPROC="$(sysctl -n hw.ncpu)" mac-tests
-      - name: Build the launcher
-        # b3launcher compiles and links on macOS (tools/mac/native.sh LAUNCHER=1 builds it beside native_play)
+      - name: Build launcher
         run: gmake CXX=clang++ -j"$(sysctl -n hw.ncpu)" build/b3launcher
-      - name: Upload the test logs
+      - name: Upload test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -78,5 +67,81 @@ jobs:
           path: build/mac-tests/
           if-no-files-found: ignore
 
-# Windows is not built here: its build is a cross build from WSL with a hash-pinned MSYS2 MinGW toolchain kept in a
-# local folder (tools/native/build_win.sh, docs/BUILDING.md), and the unit tests run on the Linux and macOS hosts.
+  ios:
+    name: iOS & iPadOS (unsigned arm64)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache SDL3 source
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ext/SDL3-3.4.2
+          key: sdl3-src-3.4.2
+      - name: Download SDL3 3.4.2
+        if: steps.sdl3-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ext
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-3.4.2/SDL3-3.4.2.tar.gz | tar -xz -C ext
+      - name: Build unsigned iOS/iPadOS app
+        env:
+          B3_IOS_SDK: iphoneos
+          B3_IOS_CONFIG: Release
+          B3_IOS_PACKAGE_IPA: "1"
+        run: bash tools/apple/build_ios.sh
+      - name: Verify bundle
+        run: |
+          APP="apple/build-iphoneos/Release-iphoneos/Burnout3Native.app"
+          test -f "$APP/Burnout3Native"
+          file "$APP/Burnout3Native"
+          otool -L "$APP/Burnout3Native"
+      - name: Upload unsigned iOS/iPadOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: burnout3-ios-ipados-unsigned-ipa
+          path: apple/build-iphoneos/Burnout3Native-iphoneos-unsigned.ipa
+          retention-days: 14
+
+  android:
+    name: Android ARM64 (unsigned APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Cache SDL3 source
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ext/SDL3-3.4.2
+          key: sdl3-src-3.4.2
+      - name: Download SDL3 3.4.2
+        if: steps.sdl3-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ext
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-3.4.2/SDL3-3.4.2.tar.gz | tar -xz -C ext
+      - name: Install Android NDK and CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+      - name: Build unsigned Android ARM64 APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease -PB3_ANDROID_THINLTO=OFF --no-daemon
+      - name: Verify APK
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          ls -lh "$APK"
+      - name: Upload Android ARM64 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: burnout3-android-arm64-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 14

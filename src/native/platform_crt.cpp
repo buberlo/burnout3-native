@@ -10,6 +10,7 @@
 #include <cmath>
 
 #include "b3host/call.h"
+#include "b3host/host.h"
 
 #include <cstdint>
 
@@ -56,21 +57,49 @@ void memset_(const CallArgs& a, CallResult& r) {
 void memcpy_(const CallArgs& a, CallResult& r) {
     const gaddr d = a32(a, 0), s = a32(a, 1);
     const std::uint32_t n = a32(a, 2);
-    for (std::uint32_t i = 0; i < n; ++i) put8(d + i, u8(s + i));   // forward, byte order as any overlap-free copy
+    if (n) {
+        if (void* hd = b3host::host_pointer(d, n); hd != nullptr)
+            if (const void* hs = b3host::host_pointer(s, n); hs != nullptr) {
+                if (d == s) {
+                    ret32(r, d);
+                    return;
+                }
+                if (d < s || d >= s + n) std::memmove(hd, hs, n);
+                else for (std::uint32_t i = 0; i < n; ++i) put8(d + i, u8(s + i));
+                ret32(r, d);
+                return;
+            }
+        for (std::uint32_t i = 0; i < n; ++i) put8(d + i, u8(s + i));
+    }
     ret32(r, d);
 }
 void memmove_(const CallArgs& a, CallResult& r) {
     const gaddr d = a32(a, 0), s = a32(a, 1);
     const std::uint32_t n = a32(a, 2);
-    if (d <= s || d >= s + n) for (std::uint32_t i = 0; i < n; ++i) put8(d + i, u8(s + i));
-    else for (std::uint32_t i = n; i-- > 0;) put8(d + i, u8(s + i));
+    if (n) {
+        if (void* hd = b3host::host_pointer(d, n); hd != nullptr)
+            if (const void* hs = b3host::host_pointer(s, n); hs != nullptr) {
+                std::memmove(hd, hs, n);
+                ret32(r, d);
+                return;
+            }
+        if (d <= s || d >= s + n) for (std::uint32_t i = 0; i < n; ++i) put8(d + i, u8(s + i));
+        else for (std::uint32_t i = n; i-- > 0;) put8(d + i, u8(s + i));
+    }
     ret32(r, d);
 }
 void memcmp_(const CallArgs& a, CallResult& r) {
     const gaddr x = a32(a, 0), y = a32(a, 1);
     const std::uint32_t n = a32(a, 2);
-    for (std::uint32_t i = 0; i < n; ++i)
-        if (u8(x + i) != u8(y + i)) { ret32(r, static_cast<std::uint32_t>(int(u8(x + i)) - int(u8(y + i)))); return; }
+    if (n) {
+        if (const void* hx = b3host::host_pointer(x, n); hx != nullptr)
+            if (const void* hy = b3host::host_pointer(y, n); hy != nullptr) {
+                ret32(r, static_cast<std::uint32_t>(std::memcmp(hx, hy, n)));
+                return;
+            }
+        for (std::uint32_t i = 0; i < n; ++i)
+            if (u8(x + i) != u8(y + i)) { ret32(r, static_cast<std::uint32_t>(int(u8(x + i)) - int(u8(y + i)))); return; }
+    }
     ret32(r, 0);
 }
 void strlen_(const CallArgs& a, CallResult& r) {

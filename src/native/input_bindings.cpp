@@ -919,7 +919,12 @@ PadStyle pad_family(int t) {
 
 PadLayout resolved_layout(PadLayout l, PadStyle family) {
     if (l != PadLayout::Auto) return l;
+#if defined(__ANDROID__)
+    (void)family;
+    return PadLayout::PlayStation;
+#else
     return family == PadStyle::PlayStation ? PadLayout::PlayStation : PadLayout::Xbox;
+#endif
 }
 
 const PadBindings& layout_bindings(PadLayout l) {

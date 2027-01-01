@@ -21,7 +21,9 @@ std::uint8_t* vu0_micro_bytes() { return vu0().micro_bytes(); }
 std::uint8_t* vu0_data_bytes() { return vu0().data_bytes(); }
 void vu0_micro_changed() { vu0().micro_changed(); }
 std::uint64_t vu0_micro_calls() { return vu0().calls(); }
-void vu0_micro_call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc) { vu0().call(s, entry, caller_pc); }
+void vu0_micro_call(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc) {
+    vu0().call(s, entry, caller_pc);
+}
 void vif0_upload(std::uint32_t chcr, std::uint32_t tadr, const std::function<std::uint32_t(std::uint32_t)>& read32) {
     vu0().vif0_upload(chcr, tadr, read32);
 }
