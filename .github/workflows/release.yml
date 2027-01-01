@@ -12,7 +12,7 @@ permissions:
 jobs:
   macos:
     name: macOS ARM64 (.dmg)
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +28,7 @@ jobs:
 
   ios:
     name: iOS & iPadOS (unsigned .ipa)
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4

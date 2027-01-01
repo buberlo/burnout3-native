@@ -86,52 +86,6 @@ void regs_out(const vu0aot::Core& c, b3asm::State& s) {
     s.q = c.Q;
     s.r = c.R;
 }
-=======
-// vu0fast (2026-12-10): only the registers the launch's program can name (in) or write (out), from its entry's
-// RegMask (tools/native/vu0_aot.py). A register it never names keeps the EE's value and the core's copy is never read
-// (each launch copies in what it names); one it never writes would be copied back unchanged. ACC / I / Q / R as above.
-#if defined(__aarch64__)
-#include <arm_neon.h>
-static inline void vu0_copy16(void* dst, const void* src) {
-    vst1q_u32(static_cast<std::uint32_t*>(dst), vld1q_u32(static_cast<const std::uint32_t*>(src)));
-}
-#else
-static inline void vu0_copy16(void* dst, const void* src) { std::memcpy(dst, src, 16); }
-#endif
-
-void regs_in_masked(vu0aot::Core& c, const b3asm::State& s, const vu0aot::RegMask& m) {
-    for (std::uint32_t b = m.vf_in & ~1u; b; b &= b - 1) {
-        const unsigned r = static_cast<unsigned>(std::countr_zero(b));
-        vu0_copy16(c.vf[r], s.vf[r].w);
-    }
-    c.vf[0][0] = c.vf[0][1] = c.vf[0][2] = 0;
-    c.vf[0][3] = 0x3F800000u;
-    c.vi[0] = 0;
-    for (std::uint32_t b = m.vi_in & 0xFFFEu; b; b &= b - 1) {
-        const unsigned r = static_cast<unsigned>(std::countr_zero(b));
-        c.vi[r] = s.vi[r];
-    }
-    vu0_copy16(c.acc, s.acc.w);
-    c.I = s.i;
-    c.Q = s.q;
-    c.R = s.r;
-}
-void regs_out_masked(const vu0aot::Core& c, b3asm::State& s, const vu0aot::RegMask& m) {
-    for (std::uint32_t b = m.vf_out & ~1u; b; b &= b - 1) {
-        const unsigned r = static_cast<unsigned>(std::countr_zero(b));
-        vu0_copy16(s.vf[r].w, c.vf[r]);
-    }
-    for (std::uint32_t b = m.vi_out & 0xFFFEu; b; b &= b - 1) {
-        const unsigned r = static_cast<unsigned>(std::countr_zero(b));
-        s.vi[r] = c.vi[r];
-    }
-    vu0_copy16(s.acc.w, c.acc);
-    s.i = c.I;
-    s.q = c.Q;
-    s.r = c.R;
-}
-
->>>>>>> rotate/main
 // one 64-bit hash of the whole micro memory (the lookup cache's key; a miss is settled by SHA-256)
 std::uint64_t fnv64(const std::uint8_t* p, std::size_t n) {
     std::uint64_t h = 0xCBF29CE484222325ull;
@@ -479,8 +433,16 @@ void Vu0Unit::call_untimed(b3asm::State& s, std::uint32_t entry, std::uint32_t c
     call_plain(s, entry, caller_pc);
 }
 void Vu0Unit::call_plain(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc) {
+#if defined(__ANDROID__)
+    const std::uint64_t vu0_t0 = b3port::android_vblank_prof::mono_ticks();
+    struct ProfEnd {
+        std::uint64_t t0;
+        ~ProfEnd() { b3port::android_vblank_prof::add_vu0_ticks(b3port::android_vblank_prof::delta_ticks(t0, b3port::android_vblank_prof::mono_ticks())); }
+    } prof_end{vu0_t0};
+#endif
     ++calls_;
     const std::uint32_t e = entry & 511u;
+    B3_ANDROID_HOT_VU0_ENTRY(e);
     const vu0aot::Image* found = aot_gen_ == micro_gen_ ? aot_image_ : aot_lookup();
     const vu0aot::Image* img = found && e < found->pairs ? found : nullptr;
     if (!img) [[unlikely]] {
@@ -572,9 +534,6 @@ void Vu0Unit::call_plain(b3asm::State& s, std::uint32_t entry, std::uint32_t cal
     }
     if (cap_ && cap_->on) cap_end();
     regs_out(st_, s);
-#if defined(__ANDROID__)
-    b3port::android_vblank_prof::add_vu0_ticks(b3port::android_vblank_prof::delta_ticks(vu0_t0, b3port::android_vblank_prof::mono_ticks()));
-#endif
 #else
     b3host::fatal("vu0: unreachable: no generated program and no interpreter");
 #endif
