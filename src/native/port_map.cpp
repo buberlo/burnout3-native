@@ -601,3 +601,158 @@ Opened open_ports(std::uint32_t lan_ip, const std::vector<std::uint16_t>& ports,
     // UPnP IGD
     {
         Upnp u = upnp_where ? *upnp_where : Upnp{};
+        // (the multicast search's answer: the gateway's -- R7: a known one only; a guessed .1 (no route table read: a Mac)
+        // would throw away a router at another address, so then any responder's answer is taken)
+        if (!u.gateway) u.gateway = gateway ? gateway : route_gateway();
+        std::string why;
+        if (!upnp_discover(&u, timeout_ms, &why)) {
+            o.why += "UPnP: " + why;
+            return o;
+        }
+        std::vector<Request> done;
+        bool ok = true;
+        std::uint32_t ext = 0;
+        for (const Request& r : o.reqs) {
+            if (aborted()) { ok = false; o.why += "stopped. "; break; }
+            const Result res = upnp_map(u, r, timeout_ms);
+            if (!res.ok) { ok = false; o.why += "UPnP: " + res.why; break; }
+            done.push_back(r);
+            if (res.external_ip) ext = res.external_ip;
+        }
+        if (ok) {
+            o.proto = 3;
+            o.upnp = u;
+            o.external_ip = ext;
+            o.lifetime_s = lifetime_s;
+            o.why.clear();
+            return o;
+        }
+        NoAbort na;
+        for (const Request& r : done) upnp_unmap(u, r, timeout_ms);
+    }
+    return o;
+}
+
+bool refresh_ports(Opened& o, int timeout_ms) {
+    bool ok = o.proto != 0;
+    for (std::size_t i = 0; i < o.reqs.size(); ++i) {
+        const Request& r = o.reqs[i];
+        if (o.proto == 1) ok &= natpmp_map(o.gateway, o.natpmp_port, r, timeout_ms).ok;
+        else if (o.proto == 2 && i < o.pcp_nonce.size()) ok &= pcp_map(o.gateway, o.natpmp_port, r, timeout_ms, &o.pcp_nonce[i]).ok;   // (its nonce)
+        else if (o.proto == 3) ok &= upnp_map(o.upnp, r, timeout_ms).ok;
+    }
+    return ok;
+}
+
+void close_ports(Opened& o, int timeout_ms) {
+    for (std::size_t i = 0; i < o.reqs.size(); ++i) {
+        const Request& r = o.reqs[i];
+        if (o.proto == 1) natpmp_unmap(o.gateway, o.natpmp_port, r, timeout_ms);
+        else if (o.proto == 2 && i < o.pcp_nonce.size()) pcp_unmap(o.gateway, o.natpmp_port, r, o.pcp_nonce[i], timeout_ms);
+        else if (o.proto == 3) upnp_unmap(o.upnp, r, timeout_ms);
+    }
+    o.proto = 0;
+    o.pcp_nonce.clear();
+}
+
+Probe probe_router(std::uint32_t lan_ip, int timeout_ms, std::uint32_t gateway, const Upnp* upnp_where, std::uint16_t natpmp_port) {
+    Probe pr;
+    pr.gateway = gateway ? gateway : default_gateway(lan_ip);
+    // PCP's ANNOUNCE (RFC 6887 14.1): version 2, opcode 0, lifetime 0, this computer's address: the server's state, nothing made
+    {
+        std::string req;
+        req += static_cast<char>(2);
+        req += static_cast<char>(0);
+        put16(req, 0);
+        put32(req, 0);
+        put_v4mapped(req, lan_ip);
+        std::string ans;
+        if (udp_ask(pr.gateway, natpmp_port, req, timeout_ms, pcp_announce_answer, nullptr, &ans) && ans[0] == 2) {
+            if (ans[3] == 0) { pr.proto = 2; return pr; }
+            pr.why += "PCP: the router answered with result " + std::to_string(static_cast<unsigned char>(ans[3])) + ". ";
+        } else {
+            pr.why += "PCP: no answer. ";
+        }
+    }
+    // NAT-PMP's external address (opcode 0): nothing made
+    {
+        std::string ans;
+        if (udp_ask(pr.gateway, natpmp_port, std::string("\0\0", 2), timeout_ms, natpmp_addr_answer, nullptr, &ans)) {
+            if (get16(ans, 2) == 0) { pr.proto = 1; pr.external_ip = get32(ans, 8); pr.why.clear(); return pr; }
+            pr.why += std::string("NAT-PMP: ") + natpmp_error(get16(ans, 2)) + " ";
+        } else {
+            pr.why += "NAT-PMP: no answer. ";
+        }
+    }
+    // UPnP IGD: found, and its external address (nothing made)
+    {
+        Upnp u = upnp_where ? *upnp_where : Upnp{};
+        if (!u.gateway) u.gateway = gateway ? gateway : route_gateway();   // (R7: as open_ports)
+        std::string why, body;
+        if (!upnp_discover(&u, timeout_ms, &why)) { pr.why += "UPnP: " + why; return pr; }
+        pr.proto = 3;
+        if (soap_call(u, "GetExternalIPAddress", "", timeout_ms, &body)) parse_ip(xml_text(body, "NewExternalIPAddress"), &pr.external_ip);
+        pr.why.clear();
+    }
+    return pr;
+}
+
+void HostMapping::start(std::uint32_t lan_ip, std::vector<std::uint16_t> ports, std::uint32_t lifetime_s, std::function<void(const std::string&)> log,
+                        std::uint32_t gateway, std::uint16_t natpmp_port, const Upnp* upnp_where) {
+    if (t_.joinable()) return;
+    if (closing_.joinable()) closing_.join();   // (the last mapping's ports closed first: it reads the flags below)
+    stop_ = false;   // (started again after a stop: hosting again)
+    ended_ = false;
+    remove_ = true;
+    const Upnp where = upnp_where ? *upnp_where : Upnp{};
+    const bool has_where = upnp_where != nullptr;
+    t_ = std::thread([this, lan_ip, ports, lifetime_s, log, gateway, natpmp_port, where, has_where] {
+        Opened o = open_ports(lan_ip, ports, lifetime_s, 2000, gateway, has_where ? &where : nullptr, natpmp_port, &stop_);
+        std::string list;
+        for (std::uint16_t p : ports) list += (list.empty() ? "" : ", ") + std::to_string(p);
+        if (o.proto) {
+            char ext[32];
+            std::snprintf(ext, sizeof ext, "%u.%u.%u.%u", o.external_ip >> 24, o.external_ip >> 16 & 255, o.external_ip >> 8 & 255, o.external_ip & 255);
+            log(std::string("router: UDP ") + list + " opened with " + proto_name(o.proto) + " for " + std::to_string(o.lifetime_s) + " s (outside: " +
+                (o.external_ip ? ext : "the router did not say") + ")");
+        } else {
+            log("router: UDP " + list + " not opened: " + o.why);
+        }
+        std::unique_lock<std::mutex> lk(m_);
+        while (o.proto && !stop_) {
+            const auto wait = std::chrono::seconds(std::max<std::uint32_t>(60, o.lifetime_s / 2));
+            if (cv_.wait_for(lk, wait, [this] { return stop_.load(); })) break;
+            lk.unlock();
+            log(refresh_ports(o, 2000) ? "router: the ports' lease renewed" : "router: the lease could not be renewed");
+            lk.lock();
+        }
+        lk.unlock();
+        if (o.proto && remove_) {
+            close_ports(o, 1500);
+            log("router: UDP " + list + " closed again");
+        } else if (o.proto) {
+            log("router: UDP " + list + " left to expire (the network changed)");
+        }
+        ended_ = true;
+    });
+}
+
+bool HostMapping::stop_and_wait(int ms) {
+    stop(true);
+    for (int waited = 0; !ended_ && waited < ms; waited += 10) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return ended_;
+}
+
+void HostMapping::stop(bool remove) {
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        remove_ = remove;
+        stop_ = true;
+    }
+    cv_.notify_all();
+    if (!t_.joinable()) return;
+    if (closing_.joinable()) closing_.join();
+    closing_ = std::move(t_);   // (it ends by itself: its ports closed, or left to expire)
+}
+
+}  // namespace b3native::portmap
