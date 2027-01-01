@@ -358,16 +358,6 @@ inline bool none_zero16(const std::uint8_t* v) {
 #endif
 }
 
-Scene::Page& page_at(Scene& s, std::uint32_t page_base) {
-    if (page_base < kRamEnd) {
-        const std::uint32_t ix = page_base / kPage;
-        std::unique_ptr<Scene::Page>& slot = s.ram_pages[ix];
-        if (!slot) slot = std::make_unique<Scene::Page>();
-        return *slot;
-    }
-    return s.extra_pages[page_base];
-}
-
 // Captures [a, a+n) (widened to 16-byte blocks): appends the runs of blocks that differ from the shadow. `host`: the
 // bytes come from a host buffer of n bytes instead of guest memory (the HUD region, hud_capture.cpp; the split screen's
 // view-1 copy): only its n bytes are read, a partial last block is padded with 0 (grab_block.h).
@@ -497,10 +487,7 @@ void build_body(Scene& s, const std::uint32_t head[4], bool key) {
                 const std::uint32_t len = run_end - run_start;
                 std::memcpy(body.data() + run_at + 4, &len, 4);
             }
-        };
-        for (std::uint32_t ix = 0; ix < kRamPageSlots; ++ix)
-            if (s.ram_pages[ix]) emit_page(*s.ram_pages[ix], ix * kPage);
-        for (const auto& [base, pg] : s.extra_pages) emit_page(pg, base);
+        }
         const std::uint32_t kh[4] = {head[0], head[1], head[2], runs};
         std::memcpy(body.data(), kh, 16);
     }
