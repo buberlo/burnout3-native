@@ -8,11 +8,11 @@ Native static recompilation port of *Burnout 3: Takedown* (PlayStation 2, US ret
 
 | Platform | Architecture | Graphics Backend | Audio Backend | Status |
 |---|---|---|---|---|
-| **macOS** | Apple Silicon (`arm64`) | Metal (via SDL3 GPU) | CoreAudio (via SDL3) | Supported, CI tested |
-| **iOS (iPhone)** | `arm64` (iOS 15.0+) | Metal (via SDL3 GPU) | CoreAudio (via SDL3) | Unsigned CI build; device testing pending |
-| **iPadOS (iPad)** | `arm64` (iPadOS 15.0+) | Metal (via SDL3 GPU) | CoreAudio (via SDL3) | Unsigned CI build; device testing pending |
-| **Android** | `arm64-v8a` (API 31+) | Vulkan 1.1 (via SDL3 GPU) | AAudio (via SDL3) | Supported, CI tested & hardware verified |
-| **Linux** | `x86_64` / `arm64` | Vulkan (via SDL3 GPU) | PipeWire / PulseAudio / ALSA | Upstream supported, CI tested |
+| **macOS** | Apple Silicon (`arm64`) | Metal (via SDL3 GPU) | CoreAudio (via SDL3) | Supported (upstream) |
+| **iOS (iPhone)** | `arm64` (iOS 15.0+) | Metal (via SDL3 GPU) | CoreAudio (via SDL3) | Experimental, not yet tested on device |
+| **iPadOS (iPad)** | `arm64` (iPadOS 15.0+) | Metal (via SDL3 GPU) | CoreAudio (via SDL3) | Experimental, not yet tested on device |
+| **Android** | `arm64-v8a` (API 31+) | Vulkan 1.1 (via SDL3 GPU) | AAudio (via SDL3) | Supported, hardware verified |
+| **Linux** | `x86_64` / `arm64` | Vulkan (via SDL3 GPU) | PipeWire / PulseAudio / ALSA | Supported (upstream) |
 | **Windows** | `x86_64` | D3D12 / Vulkan (via SDL3 GPU) | WASAPI (via SDL3) | Upstream supported |
 
 ## Requirements
