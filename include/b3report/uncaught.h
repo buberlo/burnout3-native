@@ -34,8 +34,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#else
+#elif !defined(__ANDROID__)
 #include <execinfo.h>
+#endif
+#ifndef _WIN32
 #include <unistd.h>
 #endif
 
@@ -101,6 +103,8 @@ inline void write_frames(std::FILE* f) {
         const std::uintptr_t off = module_of(bt[k], mod, sizeof mod);
         std::fprintf(f, "  #%u %s+0x%llx\n", k, mod, static_cast<unsigned long long>(off));
     }
+#elif defined(__ANDROID__)
+    std::fprintf(f, "  (no host backtrace on Android)\n");
 #else
     void* bt[64];
     const int n = backtrace(bt, 64);

@@ -32,6 +32,9 @@
 #include <cstdint>
 #include <cstring>
 #include <type_traits>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace b3asm {
 
@@ -142,8 +145,24 @@ inline unsigned char* align16(unsigned char* p) {
         return w.scratchpad + ((p - w.scratchpad) & ~std::ptrdiff_t{15});
     return p;
 }
-inline Q ldq(unsigned char* p) { return ld<Q>(align16(p)); }
-inline void stq(unsigned char* p, const Q& v) { st<Q>(align16(p), v); }
+inline Q ldq(unsigned char* p) {
+    p = align16(p);
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    Q q;
+    vst1q_u32(q.w, vld1q_u32(reinterpret_cast<const uint32_t*>(p)));
+    return q;
+#else
+    return ld<Q>(p);
+#endif
+}
+inline void stq(unsigned char* p, const Q& v) {
+    p = align16(p);
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    vst1q_u32(reinterpret_cast<uint32_t*>(p), vld1q_u32(v.w));
+#else
+    st<Q>(p, v);
+#endif
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // VU0 macro instructions. Masks are b3vu's (X=1 .. W=8). Every op takes the destination's previous value.

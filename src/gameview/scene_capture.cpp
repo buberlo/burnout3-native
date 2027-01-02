@@ -118,6 +118,7 @@
 #else
 #include <dlfcn.h>
 #endif
+#include "b3port/render_lib.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -130,6 +131,8 @@
 #include <vector>
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 namespace {
@@ -150,10 +153,10 @@ std::vector<std::uint8_t> g_view1;   // the copy (header included); empty: none 
 
 constexpr std::uint32_t kRamEnd = 0x02000000U;   // 32 MiB main RAM
 constexpr std::uint32_t kPage = 0x1000U;
+constexpr std::uint32_t kRamPageSlots = kRamEnd / kPage;
 
 struct Scene {
     std::FILE* out = nullptr;
-    // shadow image of what was written: page -> bytes + per-16-byte-block "written" bits
     struct Page { std::uint8_t bytes[kPage]; std::uint8_t valid[kPage / 16]; };
     // perfgrab (2026-12-16): main RAM's pages in a flat table by page number (one index, not a tree walk per page and
     // per byte); the host-only regions above RAM (the HUD's, the split screen's view-1 copy, the scratchpad) stay in
@@ -238,16 +241,26 @@ bool open_render(Scene::Render& r, const char* dll) {
     std::fprintf(stderr, "[B3SCENE] in-process renderer %s\n", dll);
     return true;
 #else
-    // pic1: the same C ABI from libb3render.so (src/b3replay/inproc.cpp's ELF exports; the native backend on Linux)
+#if (defined(B3_STATIC_RENDER) || defined(B3_ANDROID_STATIC_RENDER))
+    void* m = b3port::open_renderer_module(dll);
+#else
     void* m = dlopen(dll, RTLD_NOW | RTLD_LOCAL);
+#endif
     if (m == nullptr) { std::fprintf(stderr, "[B3SCENE] B3PORT_RENDER: cannot load %s (%s)\n", dll, dlerror()); return false; }
-    auto open = reinterpret_cast<int (*)(const char*)>(dlsym(m, "b3r_open"));
-    r.want_key = reinterpret_cast<int (*)()>(dlsym(m, "b3r_want_key"));
-    r.submit = reinterpret_cast<int (*)(std::uint32_t, const void*, std::size_t)>(dlsym(m, "b3r_submit"));
-    r.close = reinterpret_cast<int (*)(std::uint32_t)>(dlsym(m, "b3r_close"));
-    r.submit_at = reinterpret_cast<int (*)(std::uint32_t, const void*, std::size_t, std::uint64_t)>(dlsym(m, "b3r_submit_at"));
-    r.perf_on = reinterpret_cast<int (*)()>(dlsym(m, "b3r_perf_on"));
-    r.perf_add = reinterpret_cast<void (*)(int, std::uint64_t)>(dlsym(m, "b3r_perf_add"));
+    auto lookup = [&](const char* name) -> void* {
+#if (defined(B3_STATIC_RENDER) || defined(B3_ANDROID_STATIC_RENDER))
+        return b3port::renderer_symbol(m, name);
+#else
+        return dlsym(m, name);
+#endif
+    };
+    auto open = reinterpret_cast<int (*)(const char*)>(lookup("b3r_open"));
+    r.want_key = reinterpret_cast<int (*)()>(lookup("b3r_want_key"));
+    r.submit = reinterpret_cast<int (*)(std::uint32_t, const void*, std::size_t)>(lookup("b3r_submit"));
+    r.close = reinterpret_cast<int (*)(std::uint32_t)>(lookup("b3r_close"));
+    r.submit_at = reinterpret_cast<int (*)(std::uint32_t, const void*, std::size_t, std::uint64_t)>(lookup("b3r_submit_at"));
+    r.perf_on = reinterpret_cast<int (*)()>(lookup("b3r_perf_on"));
+    r.perf_add = reinterpret_cast<void (*)(int, std::uint64_t)>(lookup("b3r_perf_add"));
     if (!open || !r.want_key || !r.submit || !r.close) { std::fprintf(stderr, "[B3SCENE] B3PORT_RENDER: %s lacks the b3r_ functions\n", dll); return false; }
     const char* args = std::getenv("B3PORT_RENDER_ARGS");
     if (open(args ? args : "") != 0) { std::fprintf(stderr, "[B3SCENE] B3PORT_RENDER: b3r_open failed\n"); return false; }
@@ -326,6 +339,11 @@ inline bool same_blocks(const std::uint8_t* a, const std::uint8_t* b, std::uint3
         x = _mm_or_si128(x, _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(a + 16 * k)),
                                           _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + 16 * k))));
     return _mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_setzero_si128())) == 0xFFFF;
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    uint8x16_t x = vdupq_n_u8(0);
+    for (std::uint32_t k = 0; k < n; ++k)
+        x = vorrq_u8(x, veorq_u8(vld1q_u8(a + 16 * k), vld1q_u8(b + 16 * k)));
+    return vmaxvq_u32(vreinterpretq_u32_u8(x)) == 0;
 #else
     return std::memcmp(a, b, 16 * std::size_t(n)) == 0;
 #endif
@@ -333,6 +351,8 @@ inline bool same_blocks(const std::uint8_t* a, const std::uint8_t* b, std::uint3
 inline bool none_zero16(const std::uint8_t* v) {
 #if defined(__SSE2__) || defined(_M_X64)
     return _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(v)), _mm_setzero_si128())) == 0;
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+    return vminvq_u8(vld1q_u8(v)) != 0;
 #else
     return std::memchr(v, 0, 16) == nullptr;
 #endif
@@ -353,8 +373,8 @@ void grab(std::uint32_t a, std::uint32_t n, const std::uint8_t* host = nullptr) 
         ++s.runs;
         run_len = 0;
     };
-    Scene::Page* page = nullptr;   // inproc1: one map lookup per page, not per block (map references stay valid)
-    std::uint32_t page_base = 1;
+    Scene::Page* page = nullptr;
+    std::uint32_t page_base = ~0u;
     for (std::uint32_t b = lo; b < hi; b += 16) {
         if ((b & ~(kPage - 1)) != page_base) { page_base = b & ~(kPage - 1); page = &s.page(page_base); }
         Scene::Page& pg = *page;
@@ -440,9 +460,7 @@ void build_body(Scene& s, const std::uint32_t head[4], bool key) {
     std::vector<std::uint8_t>& body = s.key;
     body.clear();
     if (!key) {
-        body.resize(16);
-        std::memcpy(body.data(), head, 16);
-        body.insert(body.end(), s.buf.begin(), s.buf.end());
+        body.assign(s.buf.begin(), s.buf.end());
     } else {
         body.resize(16);
         std::uint32_t runs = 0, run_start = 0, run_end = 0;
@@ -886,7 +904,7 @@ void b3gv::on_poll(std::uint64_t poll, std::uint64_t vblank, const b3gv::Memory&
         std::fflush(stderr);
         std::abort();
     }
-    s.buf.clear();
+    s.buf.assign(16, 0);
     s.runs = 0;
 
     constexpr std::uint32_t kWorld = 0x522660U, kGm = 0x665EC0U;
@@ -1127,11 +1145,11 @@ void b3gv::on_poll(std::uint64_t poll, std::uint64_t vblank, const b3gv::Memory&
     b3hud_publish();                        // hud1: the 2D call stream of the frame drawn before this poll
 
     const std::uint32_t head[4] = {0x4B434954U, std::uint32_t(poll), std::uint32_t(vblank), s.runs};
+    std::memcpy(s.buf.data(), head, 16);
     if (s.out != nullptr) {
-        std::fwrite(head, 4, 4, s.out);
         std::fwrite(s.buf.data(), 1, s.buf.size(), s.out);
         ++s.records;
-        s.bytes_written += 16 + s.buf.size();
+        s.bytes_written += s.buf.size();
         if (poll % 600U == 0U) std::fflush(s.out);
     }
     if (s.live != nullptr) live_publish(s, head);
@@ -1144,7 +1162,7 @@ void b3gv::on_poll(std::uint64_t poll, std::uint64_t vblank, const b3gv::Memory&
         if (s.time_polls)
             s.times.push_back({std::uint32_t(poll), std::uint32_t(std::min<std::uint64_t>(dt, 0xFFFFFFFFu)),
                                std::uint32_t(std::min<std::uint64_t>(s.last_handover_ns, 0xFFFFFFFFu)),
-                               std::uint32_t(16 + s.buf.size())});
+                               std::uint32_t(s.buf.size())});
     }
 }
 

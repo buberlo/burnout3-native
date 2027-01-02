@@ -1,7 +1,8 @@
 // pcpage.cpp -- the PC SETTINGS page in the native renderer (pcpage.h).
 #include "pcpage.h"
-#include "glyphset.h"   // glyphs: whether a glyph is the set's icon
-#include "../b3launcher/showroom.h"   // chooserivals: the game's car names
+#include "glyphset.h"
+#include "../b3launcher/showroom.h"
+#include "display_box.h" 
 #include "b3port/file_url.h"
 
 #include <algorithm>
@@ -187,7 +188,8 @@ bool PcPage::frame_body(const std::array<std::uint8_t, 32>& pad, float seconds, 
     in.next_section = (page & 2) != 0 || pressed(pad, kR2);
     in.seconds = std::clamp(seconds, 0.0f, 0.1f);
     if (mouse && mouse->have && aspect > 0.0f) {   // mac5: the pointer in the page's picture (b3settings' pointer rules)
-        const float fw = std::min(1.0f, (4.0f / 3.0f) / aspect), fh = std::min(1.0f, aspect / (4.0f / 3.0f));
+        float fw = 0, fh = 0;
+        hud_43_box_fractions(aspect, fw, fh);
         in.pointer = std::array<float, 2>{(mouse->x - 0.5f * (1.0f - fw)) / fw * 640.0f, (mouse->y - 0.5f * (1.0f - fh)) / fh * 448.0f};
         in.pointer_moved = mouse->moved;
         in.click = mouse->click;
@@ -763,7 +765,8 @@ bool PcPage::paint_step_report(const std::array<std::uint8_t, 32>& pad, float se
         pi.cancel = pressed(pad, kTriangle) || pressed(pad, kStart) || (mouse && mouse->have && mouse->back);
         pi.seconds = seconds;
         if (mouse && mouse->have && paint_aspect_ > 0.0f) {
-            const float fw = std::min(1.0f, (4.0f / 3.0f) / paint_aspect_), fh = std::min(1.0f, paint_aspect_ / (4.0f / 3.0f));
+            float fw = 0, fh = 0;
+            hud_43_box_fractions(paint_aspect_, fw, fh);
             pi.pointer = std::array<float, 2>{(mouse->x - 0.5f * (1.0f - fw)) / fw * 640.0f, (mouse->y - 0.5f * (1.0f - fh)) / fh * 448.0f};
             pi.pointer_held = mouse->held || mouse->click;
         }

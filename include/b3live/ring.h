@@ -45,6 +45,9 @@
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#if !defined(__ANDROID__)
+#include <sys/shm.h>
+#endif
 #endif
 
 namespace b3live {
@@ -107,6 +110,10 @@ public:
         if (!h_) { if (why) *why = "CreateFileMapping " + full + " failed (" + std::to_string(GetLastError()) + ")"; return false; }
         void* p = MapViewOfFile(h_, FILE_MAP_ALL_ACCESS, 0, 0, SIZE_T(total));
         if (!p) { if (why) *why = "MapViewOfFile failed"; close(); return false; }
+#elif defined(__ANDROID__)
+        void* p = mmap(nullptr, size_t(total), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) { if (why) *why = "mmap failed"; return false; }
+        owner_ = true;
 #else
         name_ = "/" + name;
         shm_unlink(name_.c_str());
@@ -136,7 +143,11 @@ public:
 
     // false while the writer has not created it yet (callers retry)
     bool open(const std::string& name, std::string* why) {
-#ifdef _WIN32
+#if defined(__ANDROID__)
+        if (why) *why = "cross-process live ring is not available on Android";
+        (void)name;
+        return false;
+#elif defined(_WIN32)
         const std::string full = "Local\\" + name;
         h_ = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, full.c_str());
         if (!h_) { if (why) *why = "no mapping " + full; return false; }
@@ -145,20 +156,19 @@ public:
         MEMORY_BASIC_INFORMATION mi{};
         VirtualQuery(p, &mi, sizeof mi);
         size_ = mi.RegionSize;
+        hdr_ = static_cast<Header*>(p);
 #else
         name_ = "/" + name;
         const int fd = shm_open(name_.c_str(), O_RDWR, 0600);
         if (fd < 0) { if (why) *why = "no shared memory " + name_; return false; }
-        // mac3: the object's size from fstat, not lseek(SEEK_END): macOS does not seek on a POSIX shared-memory object
-        // (so every reader failed to open: test_livelap on an M1); its st_size may be page-rounded (>= total)
         struct stat st {};
         const off_t n = fstat(fd, &st) == 0 ? st.st_size : off_t(-1);
         void* p = n > off_t(sizeof(Header)) ? mmap(nullptr, size_t(n), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
         ::close(fd);
         if (p == MAP_FAILED) { if (why) *why = "mmap failed"; return false; }
         size_ = std::uint64_t(n);
-#endif
         hdr_ = static_cast<Header*>(p);
+#endif
         std::atomic_thread_fence(std::memory_order_acquire);
         if (std::memcmp(hdr_->magic, kMagic, 8) != 0 || hdr_->version != kVersion || hdr_->header_size != sizeof(Header) ||
             sizeof(Header) + hdr_->capacity > size_ || (hdr_->capacity & (hdr_->capacity - 1)) != 0) {
@@ -176,7 +186,9 @@ public:
         h_ = nullptr;
 #else
         if (hdr_) munmap(hdr_, size_t(size_));
+#if !defined(__ANDROID__)
         if (owner_) shm_unlink(name_.c_str());
+#endif
         owner_ = false;
 #endif
         hdr_ = nullptr;

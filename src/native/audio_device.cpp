@@ -17,6 +17,9 @@ namespace b3native {
 
 bool AudioDevice::open() {
     if (stream_) return true;
+#if defined(__ANDROID__)
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
+#endif
     if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         if (!told_) std::fprintf(stderr, "audio: SDL audio init failed (%s); running silent\n", SDL_GetError());
         told_ = true;
@@ -44,7 +47,12 @@ bool AudioDevice::open() {
         block_ = SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(s), &dspec, &frames) && frames > 0 && dspec.freq > 0
                      ? (size_t(frames) * 48000 + size_t(dspec.freq) - 1) / size_t(dspec.freq) : 0;
     }
-    queue_.set_target(OutputQueue::target_for(effective_target(2880, block_), block_));
+#if defined(__ANDROID__)
+    constexpr size_t kOpenTarget = 5760;
+#else
+    constexpr size_t kOpenTarget = 2880;
+#endif
+    queue_.set_target(OutputQueue::target_for(effective_target(kOpenTarget, block_), block_));
     return true;
 }
 

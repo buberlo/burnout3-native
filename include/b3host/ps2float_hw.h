@@ -114,14 +114,15 @@ namespace hw {
 }  // namespace hw
 
 namespace vufast {
-#if defined(B3HOST_HAVE_PS2_FLOAT_ENV)
-// hw unless B3_VU0_FLOAT=ref (read once)
+#if defined(__ANDROID__) && defined(B3HOST_HAVE_PS2_FLOAT_ENV)
+inline constexpr bool kHw = true;
+#elif defined(B3HOST_HAVE_PS2_FLOAT_ENV)
 inline const bool kHw = [] {
     const char* e = std::getenv("B3_VU0_FLOAT");
     return !(e && std::strcmp(e, "ref") == 0);
 }();
 #else
-inline const bool kHw = false;   // no host float environment to set: ref
+inline const bool kHw = false;
 #endif
 using ref::chop;
 using ref::clamp;
@@ -242,18 +243,15 @@ namespace detail {
 [[gnu::always_inline]] inline uint32x4_t load(const std::uint32_t* p) { return vld1q_u32(p); }
 [[gnu::always_inline]] inline uint32x4_t splat(std::uint32_t v) { return vdupq_n_u32(v); }
 [[gnu::always_inline]] inline void store(std::uint32_t* p, uint32x4_t v) { vst1q_u32(p, v); }
-[[gnu::always_inline]] inline uint32x4_t clamp255(uint32x4_t b) {   // hw::clamp255 on each lane
+[[gnu::always_inline]] inline uint32x4_t clamp255(uint32x4_t b) {
     const uint32x4_t e = vdupq_n_u32(kExp);
     const uint32x4_t is = vceqq_u32(vandq_u32(b, e), e);
     return vbslq_u32(is, vorrq_u32(vandq_u32(b, vdupq_n_u32(kSign)), vdupq_n_u32(kFmax)), b);
 }
-[[gnu::always_inline]] inline int far_lanes(uint32x4_t a, uint32x4_t b) {   // hw::far_apart on each lane, as a 4-bit mask
+[[gnu::always_inline]] inline int far_lanes(uint32x4_t a, uint32x4_t b) {
     const uint32x4_t ff = vdupq_n_u32(0xFF);
     const uint32x4_t ea = vandq_u32(vshrq_n_u32(a, 23), ff), eb = vandq_u32(vshrq_n_u32(b, 23), ff);
-    const uint32x4_t far = vcgtq_u32(vabdq_u32(ea, eb), vdupq_n_u32(28));
-    const uint32x4_t either_zero = vorrq_u32(vceqzq_u32(ea), vceqzq_u32(eb));
-    const uint32x4_t m = vbicq_u32(far, either_zero);
-    if (vmaxvq_u32(m) == 0) return 0;   // (the common case: no lane)
+    const uint32x4_t m = vbicq_u32(vcgtq_u32(vabdq_u32(ea, eb), vdupq_n_u32(28)), vorrq_u32(vceqzq_u32(ea), vceqzq_u32(eb)));
     const uint32x4_t bit = {1u, 2u, 4u, 8u};
     return static_cast<int>(vaddvq_u32(vandq_u32(m, bit)));
 }

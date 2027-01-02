@@ -778,7 +778,8 @@ TEST(replace_does_not_follow_links) {   // modsec: Replace removes the old folde
 TEST(uninstall_only_a_folder_in_the_mods_folder) {   // moduninst: the launcher's Uninstall
     const fs::path root = fs::absolute(kRoot / "uninstall");
     std::error_code e0;
-    fs::permissions(root / "mods" / "stuck" / "locked", fs::perms::owner_all, e0);   // (a run stopped half way)
+    const fs::path stuck_locked = root / "mods" / "stuck" / "locked";
+    if (fs::exists(stuck_locked)) fs::permissions(stuck_locked, fs::perms::owner_all, e0);
     fs::remove_all(root, e0);
     const fs::path mods = root / "mods", outside = root / "outside", shared = root / "shared";
     write(mods / "plain" / "mod.ini", "[mod]\nid = plain\nversion = 1\napi = 1\n");
@@ -852,23 +853,28 @@ TEST(uninstall_only_a_folder_in_the_mods_folder) {   // moduninst: the launcher'
 TEST(install_says_when_it_cannot_clean_up) {   // modsec (review): remove_tree's result is not ignored
     const fs::path root = fs::absolute(kRoot / "cleanup");
     std::error_code e0;
-    fs::permissions(root / "mods" / ".install-stuck" / "locked", fs::perms::owner_all, e0);   // (a run stopped half way)
+    const fs::path stuck_locked = root / "mods" / ".install-stuck" / "locked";
+    if (fs::exists(stuck_locked)) fs::permissions(stuck_locked, fs::perms::owner_all, e0);
     fs::remove_all(root, e0);
     const fs::path mods = root / "mods";
     write(mods / ".install-stuck" / "locked" / "file.txt", "x");
-    fs::permissions(mods / ".install-stuck" / "locked", fs::perms::owner_read | fs::perms::owner_exec);   // its file cannot go
+    std::error_code ec_perm;
+    fs::permissions(mods / ".install-stuck" / "locked", fs::perms::owner_read | fs::perms::owner_exec, ec_perm);
+    CHECK(!ec_perm);
     std::error_code ec;
     fs::remove(mods / ".install-stuck" / "locked" / "file.txt", ec);
     const bool locked = fs::exists(mods / ".install-stuck" / "locked" / "file.txt");
     write_zip(root / "s.zip", {{"mod.ini", "[mod]\nid = stuck\nversion = 1\napi = 1\n"}, {"data/A.BIN", "a"}});
     const InstallResult r = install_archive(root / "s.zip", mods);
-    if (locked) {   // (root removes it anyway)
+    if (locked) {
         CHECK(!r.ok && has(r.errors, "cannot clear") && has(r.warnings, "could not remove all of"));
         CHECK(!fs::exists(mods / "stuck"));
+        if (fs::exists(stuck_locked)) fs::permissions(stuck_locked, fs::perms::owner_all, ec_perm);
+        const InstallResult r2 = install_archive(root / "s.zip", mods);
+        CHECK(r2.ok && r2.warnings.empty() && fs::exists(mods / "stuck" / "data" / "A.BIN") && !fs::exists(mods / ".install-stuck"));
+    } else {
+        CHECK(r.ok && r.warnings.empty() && fs::exists(mods / "stuck" / "data" / "A.BIN") && !fs::exists(mods / ".install-stuck"));
     }
-    fs::permissions(mods / ".install-stuck" / "locked", fs::perms::owner_all);
-    const InstallResult r2 = install_archive(root / "s.zip", mods);
-    CHECK(r2.ok && r2.warnings.empty() && fs::exists(mods / "stuck" / "data" / "A.BIN") && !fs::exists(mods / ".install-stuck"));
 }
 
 TEST(a_pack_of_game_files_without_mod_ini) {   // item 11: a community pack of replacement files (synthetic here)

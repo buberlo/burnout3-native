@@ -1,6 +1,8 @@
 // vu0_unit.cpp -- see vu0_unit.h and platform_vu0.h.
 #include "vu0_unit.h"
 
+#include "b3port/android_hotspot.h"
+#include "b3port/android_vblank_prof.h"
 #include "vu0_capture.h"
 
 #include "sha256.h"
@@ -30,6 +32,11 @@
 
 namespace b3native {
 namespace {
+
+const bool kVu0EntryStats = [] {
+    const char* e = std::getenv("B3_VU0_STATS");
+    return e && *e == '1';
+}();
 
 std::string hex(std::uint32_t x) {
     char b[16];
@@ -134,7 +141,7 @@ std::string first_difference(const A& a, const std::uint32_t* am, const B& b, co
 // perfvu0: the environment as a plain scope (was a std::optional: its emplace / reset were ~0.5% of the game thread)
 [[gnu::always_inline]] inline void run_generated(const vu0aot::Image& img, const vu0aot::View& v, std::uint32_t* data, std::uint32_t entry) {
     bool ok;
-#if defined(B3HOST_HAVE_PS2_FLOAT_ENV)
+#if defined(B3HOST_HAVE_PS2_FLOAT_ENV) && !defined(__ANDROID__)
     if (b3fp::vufast::kHw) {
         b3host::Ps2FloatEnv env;
         ok = img.run(v, data, entry);
@@ -292,10 +299,15 @@ Vu0Unit::EntryStats& Vu0Unit::entry_stats(const vu0aot::Image* found, std::uint3
         }
         who = who_img_pc_;
     }
-    const std::uint64_t key = (std::uint64_t(who) << 16) | (entry & 0xFFFFu);
-    if (!last_es_ || key != last_key_) {
-        last_es_ = &by_entry_[key];
-        last_key_ = key;
+    EntryStats* es = nullptr;
+    if (kVu0EntryStats) {
+        const std::uint64_t key = (std::uint64_t(who) << 16) | (entry & 0xFFFFu);
+        if (!last_es_ || key != last_key_) {
+            last_es_ = &by_entry_[key];
+            last_key_ = key;
+        }
+        es = last_es_;
+        ++es->calls;
     }
     return *last_es_;
 }
@@ -421,8 +433,16 @@ void Vu0Unit::call_untimed(b3asm::State& s, std::uint32_t entry, std::uint32_t c
     call_plain(s, entry, caller_pc);
 }
 void Vu0Unit::call_plain(b3asm::State& s, std::uint32_t entry, std::uint32_t caller_pc) {
+#if defined(__ANDROID__)
+    const std::uint64_t vu0_t0 = b3port::android_vblank_prof::mono_ticks();
+    struct ProfEnd {
+        std::uint64_t t0;
+        ~ProfEnd() { b3port::android_vblank_prof::add_vu0_ticks(b3port::android_vblank_prof::delta_ticks(t0, b3port::android_vblank_prof::mono_ticks())); }
+    } prof_end{vu0_t0};
+#endif
     ++calls_;
     const std::uint32_t e = entry & 511u;
+    B3_ANDROID_HOT_VU0_ENTRY(e);
     const vu0aot::Image* found = aot_gen_ == micro_gen_ ? aot_image_ : aot_lookup();
     const vu0aot::Image* img = found && e < found->pairs ? found : nullptr;
     if (!img) [[unlikely]] {

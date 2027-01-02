@@ -384,6 +384,11 @@ namespace { bool g_pad_input = false; b3native::OnlineUi* g_online_ui = nullptr;
 #include <windows.h>
 #include <timeapi.h>
 #endif
+#ifdef __ANDROID__
+#include "b3port/android_cpu.h"
+#include "b3port/android_hotspot.h"
+#include "b3port/android_vblank_prof.h"
+#endif
 #include "movie_skip.h"
 #include "pad_context.h"   // padskip
 #include "native_fallback.h"
@@ -469,8 +474,9 @@ b3native::Path3Check g_path3_check;
 #include <dlfcn.h>
 #endif
 #include "b3port/fileio.h"   // fsrobust: UTF-8 paths, arguments and folders
-#include "b3port/user_dir.h"   // portable mode (1.3.0)
-#include "b3port/precise_wait.h"   // audit25: the pacer's wait on Windows
+#include "b3port/user_dir.h"
+#include "b3port/precise_wait.h"
+#include "b3port/render_lib.h" 
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -641,18 +647,15 @@ struct RenderSink : b3audio::AudioSink {
     std::uint64_t load_frames = 0, load_audible = 0;
     int load_peak = 0;
     int last_peak = 0;                // the peak of this VBlank's own frames (fast_load.h: a quiet VBlank)
-    void vblank_frames() override { std::lock_guard<std::mutex> l(mu); last_peak = 0; }   // spu2thread: a VBlank's pushes may begin with the previous one's
+    void vblank_frames() override { std::lock_guard<std::mutex> l(mu); last_peak = 0; }
     void set_muted(bool m) { want_muted = m; }
     int take_last_peak() { std::lock_guard<std::mutex> l(mu); const int p = last_peak; last_peak = 0; return p; }
-    // soundc (one mixer path everywhere): the mixer's own thread pushes the frames in every run -- a window's device, an
-    // offscreen run, the golden's recording (B3NATIVE_AUDIO_RAW: written as pushed, the mixer's output in sample order) --
-    // so the checks run what players run. B3_SPU2_SPLIT=0 keeps the mixer on the game thread (the VBlank hook's reads,
-    // spu2_split.h); the push log (B3NATIVE_AUDIO_PUSH_LOG: frames per VBlank of the hook's reads) keeps the hook's reads.
-    bool live = false;   // (a window's device: said in the log)
+    bool live = false;
     bool thread_push() const override { return !push_log; }
     std::uint32_t vblank_state() const override { return (want_muted ? 1u : 0u) | (loading ? 2u : 0u); }
     void push(const std::int16_t* lr, std::size_t n) override { push_state(lr, n, vblank_state()); }
     void push_state(const std::int16_t* lr, std::size_t n, std::uint32_t state) override {
+        B3_ANDROID_PROF_SCOPE_AUDIO();
         std::lock_guard<std::mutex> l(mu);
         gate.set_muted((state & 1u) != 0);
         const bool loading = (state & 2u) != 0;
@@ -1562,7 +1565,11 @@ static std::string launcher_game_dir(bool* unread) {
     return {};
 }
 
+#if defined(B3_STATIC_RENDER) || defined(__ANDROID__)
+int b3native_play_main(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     b3native::stop_signal::install();   // sigterm1: first, before anything starts SDL (which would take the signals)
     b3native::platform::online_set_release(b3port::version());   // (§7.2: said to a copy of another version, online_version.h)
     // online M7 (checks): --online-key-fingerprint DIR: the player key in DIR (made there if there is none), its
@@ -1963,7 +1970,9 @@ int main(int argc, char** argv) {
             std::string why;
             if (b3native::runlog::start(log, &why)) {
                 b3native::g_crash_flush = &b3native::runlog::crash_flush;
+#if !defined(__ANDROID__)
                 if (record_pad.empty() && replay_pad.empty() && replay_file.empty()) record_pad = b3port::runlog::paths_for_log(log).pads.string();
+#endif
                 b3port::runlog::rotate(log.parent_path());   // the newest kKeepRuns runs stay
             } else {
                 std::fprintf(stderr, "native_play: no run log: %s\n", why.c_str());
@@ -2194,12 +2203,59 @@ int main(int argc, char** argv) {
         if (unread) return launcher_ini_unread();
         if (!game.empty()) std::printf("native_play: game data folder from launcher.ini: %s\n", game.c_str());
     }
+#if defined(__ANDROID__) || (defined(__APPLE__) && defined(B3_STATIC_RENDER))
+    if (game.empty() && !offscreen) {
+        auto find_disc_in = [](const std::filesystem::path& root) -> std::string {
+            std::error_code ec;
+            if (!std::filesystem::exists(root, ec) || !std::filesystem::is_directory(root, ec)) return {};
+            if (std::filesystem::exists(root / "SLUS_210.50", ec)) return b3io::u8string(root);
+            for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+                if (ec) break;
+                const auto& ep = entry.path();
+                if (entry.is_regular_file(ec)) {
+                    std::string ext = ep.extension().string();
+                    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    if (ext == ".iso" || ext == ".chd") return b3io::u8string(ep);
+                } else if (entry.is_directory(ec)) {
+                    if (std::filesystem::exists(ep / "SLUS_210.50", ec)) return b3io::u8string(ep);
+                }
+            }
+            return {};
+        };
+        std::vector<std::filesystem::path> dirs;
+#if defined(__ANDROID__)
+        dirs.emplace_back("/sdcard/PS2");
+        dirs.emplace_back("/sdcard/Burnout3");
+        dirs.emplace_back("/sdcard/Download");
+        if (const auto ud = b3io::user_dir(); !ud.empty()) dirs.push_back(ud / "game");
+#else
+        if (const auto h = b3io::getenv("HOME")) {
+            dirs.push_back(std::filesystem::path(*h) / "Documents");
+            dirs.push_back(std::filesystem::path(*h) / "Documents" / "game");
+        }
+#endif
+        for (const auto& d : dirs) {
+            game = find_disc_in(d);
+            if (!game.empty()) break;
+        }
+        if (!game.empty()) std::printf("native_play: auto-discovered disc data: %s\n", game.c_str());
+    }
+#endif
     if (elf.empty()) if (const auto e = b3io::getenv("B3_ELF")) elf = *e;
     if (elf.empty() && !game.empty()) {   // eudisc: the disc's program, the US one or a European one (b3asset/usprogram.h)
         std::filesystem::path prog;
         elf = b3asset::usprogram::program_on(b3io::u8path(game), &prog).empty() ? game + "/SLUS_210.50" : b3io::u8string(prog);
     }
     g_box_game = game;   // langfix: from here the boxes may take the disc's language (box_language)
+#if defined(__ANDROID__)
+    if (!game.empty()) {
+        const std::string img_err = b3asset::disc::image_error(b3io::u8path(game));
+        std::vector<std::uint8_t> probe;
+        const bool elf_ok = b3asset::disc::read_file(b3io::u8path(elf), probe) && !probe.empty();
+        std::fprintf(stderr, "b3native: disc game=%s elf=%s image_error=%s elf_read=%zu ok=%d\n", game.c_str(), elf.c_str(),
+                     img_err.empty() ? "(none)" : img_err.c_str(), probe.size(), elf_ok ? 1 : 0);
+    }
+#endif
     if (elf.empty() || game.empty()) {
         if (!offscreen)
             tell_word(b3native::StartWord::kTitleNoGameData, b3native::StartWord::kNoGameData, exe_dir);
@@ -2777,8 +2833,12 @@ int main(int argc, char** argv) {
         }
         auto sym = [m](const char* name) { return reinterpret_cast<void*>(GetProcAddress(m, name)); };
 #else
+#if (defined(B3_STATIC_RENDER) || defined(B3_ANDROID_STATIC_RENDER))
+        void* m = lib ? b3port::open_renderer_module(lib) : nullptr;
+#else
         void* m = lib ? dlopen(lib, RTLD_NOW | RTLD_LOCAL) : nullptr;
-        if (!m) {   // robust2: told in a box too (macOS, Linux), as on Windows
+#endif
+        if (!m) {
             const char* err = dlerror();
             const std::string why = err ? err : "not found";
             std::fprintf(stderr, "native_play: cannot load the renderer %s (%s)\n", lib ? lib : "(none)", why.c_str());
@@ -2786,7 +2846,11 @@ int main(int argc, char** argv) {
                 tell_word(b3native::StartWord::kTitleCannotStart, b3native::StartWord::kRendererMissing, exe_dir, {}, true);
             return 2;
         }
-        auto sym = [m](const char* name) { return dlsym(m, name); };
+#if (defined(B3_STATIC_RENDER) || defined(B3_ANDROID_STATIC_RENDER))
+        auto sym = [m](const char* name) -> void* { return b3port::renderer_symbol(m, name); };
+#else
+        auto sym = [m](const char* name) -> void* { return dlsym(m, name); };
+#endif
 #endif
         r.open = reinterpret_cast<int (*)(const char*)>(sym("b3r_open_main"));
         r.run_main = reinterpret_cast<int (*)()>(sym("b3r_run_main"));
@@ -2932,7 +2996,11 @@ int main(int argc, char** argv) {
             return 2;
         }
         const char* args = std::getenv("B3PORT_RENDER_ARGS");
-        if (r.open(args ? args : "") != 0) { std::fprintf(stderr, "native_play: b3r_open_main failed\n"); return 2; }
+        if (r.open(args ? args : "") != 0) {
+            std::fprintf(stderr, "b3native: b3r_open_main failed args=%s\n", args ? args : "");
+            return 2;
+        }
+        std::fprintf(stderr, "b3native: b3r_open_main ok B3PORT_RENDER_ARGS=%s\n", args ? args : "");
         if (!replay_in) {   // extras: the word the start takes (the extra cars below read it once)
             const std::uint32_t x = extras_wanted();
             std::printf("native_play: extras %08X (%s)%s\n", x, x == 0 ? "none: the game as it shipped" : x == b3settings::kExtrasAll ? "all" : "some",
@@ -3352,6 +3420,15 @@ int main(int argc, char** argv) {
         sink.fn = audio ? r.audio_push : nullptr;
         sink.live = audio && !offscreen;   // sndthread: the mixer's thread pushes to a live device (RenderSink::thread_push)
         b3native::platform::install_rwa_iop(&sink);
+#ifdef __ANDROID__
+        b3port::android_cpu::pin_game_thread();
+        b3port::android_hotspot::start_game_thread_sampler();
+        struct HotStop {
+            ~HotStop() { b3port::android_hotspot::stop_game_thread_sampler(); }
+        } hot_stop;
+        if (const char* hp = std::getenv("B3_HOT_PROF"); hp && hp[0] == '1' && !hp[1])
+            std::fprintf(stderr, "b3native: B3_HOT_PROF=1 ([b3hot] sampler on; off for benchmarks)\n");
+#endif
         // spu2thread: the frames of a VBlank FAST LOADING's quiet test reads (a paced loading screen or hidden AUTOSAVE
         // page: fast_load.h, the custom song's hold) reach the host that VBlank; else they may come one VBlank later
         g_pace_for_output = pace;
@@ -5366,6 +5443,7 @@ int main(int argc, char** argv) {
                 }
             });
         b3native::platform::add_vblank_hook([&] {
+            B3_ANDROID_PROF_HOOK_START();
             const std::uint64_t v = b3native::platform::vblank_count();
             if (rrec)   // M2: the custom songs' ends and positions of the VBlank before (their own VBlank's, so in order)
                 for (const b3native::CustomSoundtrack::Event& e : b3native::CustomSoundtrack::take_events()) rrec->event(e.vblank, e.key, e.value);
@@ -5378,6 +5456,7 @@ int main(int argc, char** argv) {
                     for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
                 }
             }
+            B3_ANDROID_HOT_REPORT(v);
             // perf3: the game's time between two hooks (emulation: EE, VU, the game's code) and the pacing wait
             const bool perf = r.perf_add && r.perf_on && r.perf_on();
             if (perf && perf_prev_out) r.perf_add(0, std::uint64_t(ns_of(clock::now()) - perf_prev_out));
@@ -5590,7 +5669,11 @@ int main(int argc, char** argv) {
                 std::printf("native_play: VBlank %llu: the window lost the focus; the game holds\n", static_cast<unsigned long long>(v));
                 std::fflush(stdout);
                 g_focus_held.store(true);   // (the stall watchdog: a hold, not a stall)
-                while (unfocused() && !r.quit_requested() && !b3native::stop_signal::pending()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                while (unfocused() && !r.quit_requested() && !b3native::stop_signal::pending()) {
+                    const auto fs0 = clock::now();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    B3_ANDROID_PROF_ADD_WAIT(std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - fs0).count()));
+                }
                 g_focus_held.store(false);
                 pacer.hold_ended(ns_of(clock::now()));
                 if (pacer.on) b3gv_native::set_vblank_stamp(std::uint64_t(pacer.stamp_ns()));   // stutter: no poll with the old stamp
@@ -5864,7 +5947,10 @@ int main(int argc, char** argv) {
                 unsigned hold = r.feed_hold ? r.feed_hold() : 0;
                 const auto limit = std::chrono::nanoseconds(b3native::FeedWait::kLimitNs);
                 while (r.feed_full() && !r.quit_requested() && !b3native::stop_signal::pending() && clock::now() - moved < limit) {
+                    const auto fs0 = clock::now();
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    B3_ANDROID_PROF_ADD_WAIT(std::uint64_t(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - fs0).count()));
                     if (const unsigned h = r.feed_hold ? r.feed_hold() : hold; h != hold) { hold = h; moved = clock::now(); }
                 }
                 if (r.feed_full() && clock::now() - moved >= limit) {
@@ -6204,12 +6290,9 @@ int main(int argc, char** argv) {
                     b3native::sampler::idle(true);   // slowcpu: the wait is not the game's work
                     struct IdleEnd { ~IdleEnd() { b3native::sampler::idle(false); } } idle_end;
                     const auto due = clock::time_point(std::chrono::duration_cast<clock::duration>(std::chrono::nanoseconds(due_ns)));
-                    // mac5 (Windows 2026-11-09: the car shook back and forth in a race): Windows' sleeps end on its
-                    // timer ticks, so the VBlanks came in bursts and the renderer's prediction from their times overshot
-                    // and pulled back; then sleep to ~2 ms before and yield to the exact time. audit25 (architecture audit
-                    // §2.5): a high-resolution waitable timer to 0.5 ms before, the yield only that (b3port/precise_wait.h:
-                    // the old wait's sleep_until woke up to ~9 ms late at its p99 on a test PC and spun ~2 ms a VBlank)
+                    const auto wait0 = clock::now();
                     pace_wait.until(due);
+                    B3_ANDROID_PROF_ADD_WAIT(std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - wait0).count()));
                 }
                 g_vb_woke_ns = ns_of(clock::now());   // onlinelag: this VBlank's work starts here
                 // slowcpu: behind real time (a slow CPU's race) -> the renderer draws no faster than the game meanwhile
@@ -7673,6 +7756,7 @@ int main(int argc, char** argv) {
                 end_reason = "--quit-after";
                 throw PlayEnd(end_reason);
             }
+            B3_ANDROID_PROF_GUEST_BEGIN();
         });
 
         // crt0 as host code (native_boot's order): _InitSys, FlushCache(0), main(argc 0, argv[0] NULL), exit
@@ -8028,6 +8112,9 @@ int main(int argc, char** argv) {
             }
         }
     });
+#ifdef __ANDROID__
+    b3port::android_cpu::pin_render_thread();
+#endif
     const int render_rc = r.run_main();   // returns when the window is closed and the feed has ended
     // robust: the game thread still running long after the renderer ended (the window closed on a game that does not
     // respond: the renderer gives up 15 s after the close) would hold this process for ever, unseen. It is told, the
@@ -8134,19 +8221,21 @@ int main(int argc, char** argv) {
         // what the normal end's atexit does, first (execv never returns there): the run log's streams back to their
         // originals -- left on its pipe, the new process's first output would meet a pipe with no reader (SIGPIPE)
         b3native::runlog::finish();
-        // twoplayer: a session's own arguments never carried on (the session's go adds the new one's; its end: none)
         std::vector<std::string> again = b3native::twoplayer::without_session_args(b3native::relaunch_args(args));
         if (b3native::g_two_player_restart) {
             again.insert(again.end(), b3native::g_two_player_args.begin(), b3native::g_two_player_args.end());
-            // (a test's scripted keys are the first run's, as relaunch_args' --keys: the session's own come from B3NATIVE_TWO_PLAYER_KEYS_ON)
             const char* sk = std::getenv("B3NATIVE_TWO_PLAYER_KEYS_ON");
             if (sk && *sk) env_set("B3NATIVE_KEYS_ON", sk); else env_unset("B3NATIVE_KEYS_ON");
-            const char* sv = std::getenv("B3NATIVE_TWO_PLAYER_MAX_VBLANKS");   // (checks: the session's own length)
+            const char* sv = std::getenv("B3NATIVE_TWO_PLAYER_MAX_VBLANKS");
             if (sv && *sv) env_set("B3NATIVE_MAX_VBLANKS", sv);
             const char* ss = std::getenv("B3NATIVE_TWO_PLAYER_SHOTS_ON");
             if (ss && *ss) env_set("B3NATIVE_SHOTS_ON", ss); else env_unset("B3NATIVE_SHOTS_ON");
         }
-        if (!b3native::relaunch(argv[0], again, g_restart_boot_to)) {
+        if (b3native::relaunch(argv[0], again, g_restart_boot_to)) {
+#if defined(B3_STATIC_RENDER) || defined(__ANDROID__)
+            return b3native::kRelaunchExitCode;
+#endif
+        } else {
             std::fprintf(stderr, "native_play: restart: the game could not be started again: start it from the launcher\n");
             if (!offscreen) tell_word(b3native::StartWord::kTitleRestart, b3native::StartWord::kRestart, exe_dir);
         }

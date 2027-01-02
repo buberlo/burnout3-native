@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include "b3live/ring.h"   // kDelta / kKeyframe, now_ns
 
@@ -28,6 +29,7 @@ struct InprocRecord {
     std::uint64_t sched;   // lat1: the host time the input of the tick it shows was latched (b3r_submit_at; 0: none)
     std::uint32_t kind;    // kDelta / kKeyframe
     std::uint32_t size;    // body bytes
+    std::uint32_t alloc_bytes;
     std::uint8_t* body() { return reinterpret_cast<std::uint8_t*>(this + 1); }
 };
 
@@ -36,7 +38,11 @@ public:
     explicit Inproc(std::uint64_t cap_bytes = 512ull << 20) : cap_(cap_bytes) {}
     Inproc(const Inproc&) = delete;
     Inproc& operator=(const Inproc&) = delete;
-    ~Inproc() { release(take()); }
+    ~Inproc() {
+        release(take());
+        std::lock_guard<std::mutex> l(pool_mu_);
+        for (int i = 0; i < nfree_; ++i) std::free(free_[i].p);
+    }
 
     // ---- producer (one thread) ----
     // True when the next record must be a keyframe: none sent yet, a record was dropped, or the consumer asked.
@@ -49,7 +55,7 @@ public:
         polls.fetch_add(1, std::memory_order_relaxed);
         if (kind != kKeyframe && (!sent_key_ || drop_pending_)) { drop(); return false; }   // a delta after a gap
         if (queued_.load(std::memory_order_relaxed) + n > cap_ || n > 0xFFFFFFFFull) { drop(); return false; }
-        auto* r = static_cast<InprocRecord*>(std::malloc(sizeof(InprocRecord) + n));
+        InprocRecord* r = alloc_record(n);
         if (r == nullptr) { drop(); return false; }
         r->ns = now_ns();
         r->sched = sched;
@@ -81,7 +87,7 @@ public:
     }
     void release_one(InprocRecord* r) {
         queued_.fetch_sub(r->size, std::memory_order_relaxed);
-        std::free(r);
+        recycle_record(r);
     }
     void release(InprocRecord* r) { while (r) { InprocRecord* n = r->next; release_one(r); r = n; } }
     // Read closed() before take(): closed and nothing taken means every record has been seen.
@@ -100,14 +106,56 @@ public:
     std::atomic<std::uint64_t> polls{0}, records{0}, keyframes{0}, dropped{0};
 
 private:
+    struct FreeBuf {
+        InprocRecord* p;
+        std::size_t alloc_bytes;
+    };
+    static constexpr int kFreeMax = 16;
+
     void drop() { dropped.fetch_add(1, std::memory_order_relaxed); drop_pending_ = true; }
+
+    InprocRecord* alloc_record(std::size_t n) {
+        const std::size_t need = sizeof(InprocRecord) + n;
+        std::lock_guard<std::mutex> l(pool_mu_);
+        for (int i = 0; i < nfree_;) {
+            if (free_[i].alloc_bytes < need) {
+                ++i;
+                continue;
+            }
+            if (free_[i].alloc_bytes > need * 4) {
+                std::free(free_[i].p);
+                free_[i] = free_[--nfree_];
+                continue;
+            }
+            InprocRecord* r = free_[i].p;
+            const std::uint32_t ab = std::uint32_t(free_[i].alloc_bytes);
+            free_[i] = free_[--nfree_];
+            r->alloc_bytes = ab;
+            return r;
+        }
+        InprocRecord* r = static_cast<InprocRecord*>(std::malloc(need));
+        if (r != nullptr) r->alloc_bytes = std::uint32_t(need);
+        return r;
+    }
+    void recycle_record(InprocRecord* r) {
+        const std::size_t bytes = r->alloc_bytes;
+        std::lock_guard<std::mutex> l(pool_mu_);
+        if (nfree_ < kFreeMax) {
+            free_[nfree_++] = {r, bytes};
+            return;
+        }
+        std::free(r);
+    }
 
     const std::uint64_t cap_;
     std::atomic<InprocRecord*> head_{nullptr};
     std::atomic<std::uint64_t> queued_{0};
     std::atomic<std::uint32_t> closed_{0}, key_request_{0};
-    std::atomic<std::uint32_t> seq_{0};   // feedthread: bumped at each push / close / wake
-    bool sent_key_ = false, drop_pending_ = false;   // producer only
+    std::atomic<std::uint32_t> seq_{0};
+    bool sent_key_ = false, drop_pending_ = false;
+    std::mutex pool_mu_;
+    FreeBuf free_[kFreeMax]{};
+    int nfree_ = 0;
 };
 
 // The process's in-process feed (set by b3render.dll's b3r_open before the renderer starts; b3replay --inproc reads it).

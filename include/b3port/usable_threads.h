@@ -22,6 +22,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__ANDROID__)
+#include "b3port/android_cpu.h"
 #elif defined(__linux__)
 #include <sched.h>
 #endif
@@ -31,7 +33,11 @@ namespace b3port {
 // The logical processors this process may use (0: unknown, as hardware_concurrency's 0)
 inline int usable_threads() {
     if (const char* e = std::getenv("B3_AUTO_CAP_THREADS"); e && *e) return std::atoi(e);
+    #if defined(__ANDROID__)
+    int n = b3port::android_cpu::online_processor_count();
+#else
     int n = static_cast<int>(std::thread::hardware_concurrency());
+#endif
 #if defined(_WIN32)
     DWORD_PTR proc = 0, sys = 0;
     if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) && proc) {
@@ -39,7 +45,7 @@ inline int usable_threads() {
         for (DWORD_PTR m = proc; m; m &= m - 1) ++k;
         if (k > 0 && (n <= 0 || k < n)) n = k;
     }
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
     cpu_set_t set;
     CPU_ZERO(&set);
     if (sched_getaffinity(0, sizeof set, &set) == 0) {

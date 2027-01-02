@@ -18,6 +18,9 @@
 #include <windows.h>
 #elif defined(__linux__)
 #include <sched.h>
+#if defined(__ANDROID__)
+#include "b3port/android_cpu.h"
+#endif
 #endif
 #include "../native/win_sched.h"   // winpace
 
@@ -163,6 +166,8 @@ void Spu2SplitMixer::worker() {
     static std::atomic<bool> told{false};   // (once: a mixer is made again at each IOP reset)
     if (!told.exchange(true))
         std::fprintf(stderr, "spu2: winpace: the mixing thread in MMCSS \"Audio\": %s\n", mmcss.is_on() ? "yes" : "no (refused, not on this system, or B3_WINPOWER=0)");
+#elif defined(__ANDROID__)
+    b3port::android_cpu::pin_background_thread();
 #endif
     for (;;) {
         Batch b;
@@ -457,9 +462,9 @@ void Spu2SplitMixer::set_hard_clip(bool on) {
     log(e);
 }
 
-void Spu2SplitMixer::set_music_boost(uint64_t voices, float target) {   // boostmusic
+void Spu2SplitMixer::set_music_boost(uint64_t voices, float target) {
     if (inline_) return ctl_.set_music_boost(voices, target);
-    Entry a{Op::Advance};   // (at the control mixer's time, as set_hard_clip)
+    Entry a{Op::Advance};
     a.t = ctl_.time();
     log(a);
     Entry e{Op::MusicBoost};

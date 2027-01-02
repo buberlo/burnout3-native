@@ -36,6 +36,9 @@ extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameW(HINS
 #endif
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
+#elif defined(__ANDROID__)
+#include <dlfcn.h>
+#include <SDL3/SDL.h>
 #endif
 
 namespace b3io {
@@ -55,6 +58,9 @@ inline fs::path platform_user_dir() {
     return {};
 #elif defined(__APPLE__)
     if (const auto h = getenv("HOME")) return fs::path(*h) / "Library" / "Application Support" / "b3port" / "native";
+    return {};
+#elif defined(__ANDROID__)
+    if (const char* p = SDL_GetAndroidInternalStoragePath()) return fs::path(p) / "b3port" / "native";
     return {};
 #else
     if (const auto x = getenv("XDG_DATA_HOME")) return fs::path(*x) / "b3port" / "native";
@@ -79,6 +85,15 @@ inline fs::path exe_dir() {
     if (_NSGetExecutablePath(self, &n) != 0) return {};
     const fs::path p = fs::weakly_canonical(fs::path(self), ec);
     return ec ? fs::path() : p.parent_path();
+#elif defined(__ANDROID__)
+    if (const auto e = getenv("B3PORT_EXE_DIR")) return u8path(*e);
+    Dl_info info{};
+    auto marker = +[] { return 0; };
+    if (dladdr(reinterpret_cast<void*>(marker), &info) && info.dli_fname) {
+        const fs::path p = fs::weakly_canonical(fs::path(info.dli_fname), ec);
+        return ec ? fs::path(info.dli_fname).parent_path() : p.parent_path();
+    }
+    return {};
 #else
     const fs::path p = fs::read_symlink("/proc/self/exe", ec);
     return ec ? fs::path() : p.parent_path();

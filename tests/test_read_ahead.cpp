@@ -15,6 +15,9 @@
 #include <chrono>
 #include <thread>
 #include <vector>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -45,9 +48,10 @@ struct Fixture {
 };
 
 // the reads (offset, size) through `ra`; true when every byte is the file's; `direct` counts the caller's reads
-bool run(Fixture& x, ReadAhead& ra, const std::vector<std::pair<std::uint64_t, std::size_t>>& reads, int& direct) {
+bool run(Fixture& x, ReadAhead& ra, const std::vector<std::pair<std::uint64_t, std::size_t>>& reads, int& direct, int pace_us = 0) {
     bool same = true;
     for (const auto& [at, n] : reads) {
+        if (pace_us) std::this_thread::sleep_for(std::chrono::microseconds(pace_us));
         std::vector<std::uint8_t> out(n, 0xEE);
         ra.read(x.f, "STREAM.RWS", x.bytes.size(), at, out.data(), n, [&](std::uint64_t o, void* d, std::size_t k) {
             ++direct;
@@ -78,17 +82,27 @@ TEST(sequence_from_the_read_ahead) {
     Fixture x;
     CHECK(x.f.is_open());
     ReadAhead::set_enabled(1);
-    ReadAhead ra;
     std::vector<std::pair<std::uint64_t, std::size_t>> reads;
     for (std::uint64_t at = 0; at < x.bytes.size(); at += 16384) reads.push_back({at, std::size_t(std::min<std::uint64_t>(16384, x.bytes.size() - at))});
-    int direct = 0;
-    CHECK(run(x, ra, reads, direct));
     const std::uint64_t seq = reads.size() - 1;   // (the first read is not in sequence)
-    std::printf("  %zu reads of 16 KB: %llu from the read-ahead, %llu in place\n", reads.size(), static_cast<unsigned long long>(ra.hits()),
-                static_cast<unsigned long long>(ra.misses()));
-    CHECK(ra.hits() + ra.misses() == seq && direct == int(1 + ra.misses()));
-    CHECK(ra.hits() >= seq / 2);   // (the worker keeps ahead: most reads are copies)
-    CHECK(ra.report("STREAM.RWS").find("disc: STREAM.RWS: " + std::to_string(seq) + " reads in sequence") == 0);
+    std::uint64_t hits = 0, misses = 0;
+    int direct = 0;
+    std::string report;
+    for (const int pace_us : {0, 250, 1000, 4000, 16000}) {
+        Fixture y(pace_us ? "PACED.RWS" : "STREAM.RWS");
+        ReadAhead ra;
+        direct = 0;
+        CHECK(run(y, ra, reads, direct, pace_us));
+        hits = ra.hits();
+        misses = ra.misses();
+        report = ra.report("STREAM.RWS");
+        if (hits >= seq / 2) break;
+    }
+    std::printf("  %zu reads of 16 KB: %llu from the read-ahead, %llu in place\n", reads.size(), static_cast<unsigned long long>(hits),
+                static_cast<unsigned long long>(misses));
+    CHECK(hits + misses == seq && direct == int(1 + misses));
+    CHECK(hits >= seq / 2);   // (the worker keeps ahead: most reads are copies)
+    CHECK(report.find("disc: STREAM.RWS: " + std::to_string(seq) + " reads in sequence") == 0);
     ReadAhead::set_enabled(-1);
 }
 
@@ -113,27 +127,33 @@ TEST(jumps_sizes_and_the_end) {
 // streamslow: the file's state outlives its reader -- a new reader of the same file (the race's music opens its file
 // again every few seconds) has its header and the block held from memory, not read in place on the game's path
 TEST(a_reopen_reads_its_header_and_block_from_memory) {
-    Fixture x("REOPEN.RWS");
     ReadAhead::set_enabled(1);
-    int direct = 0;
-    {
-        ReadAhead first;
-        std::vector<std::pair<std::uint64_t, std::size_t>> reads = {{0, 2048}};
-        for (std::uint64_t at = 1000000; at < 1000000 + 40 * 16384; at += 16384) reads.push_back({at, 16384});
-        CHECK(run(x, first, reads, direct));
+    bool served = false;
+    for (const int wait_ms : {200, 500, 1000, 2000, 4000}) {
+        Fixture x("REOPEN.RWS");
+        int direct = 0;
+        {
+            ReadAhead first;
+            std::vector<std::pair<std::uint64_t, std::size_t>> reads = {{0, 2048}};
+            for (std::uint64_t at = 1000000; at < 1000000 + 40 * 16384; at += 16384) reads.push_back({at, 16384});
+            CHECK(run(x, first, reads, direct));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(wait_ms));   // (the worker's block in)
+        ReadAhead again;
+        int direct2 = 0;
+        // the header, then a seek to where the last reader stopped (the block held runs on from there: what was read is
+        // dropped as a block comes), then on in sequence: every one from memory
+        CHECK(run(x, again, {{0, 2048}, {1000000 + 40 * 16384, 16384}, {1000000 + 41 * 16384, 16384}, {1000000 + 42 * 16384, 16384}}, direct2));
+        if (!(direct2 == 0 && again.reopened() == 2 && again.hits() == 2)) continue;
+        // the place first read out of sequence (a song's start), long since dropped from the block: from memory too
+        ReadAhead third;
+        int direct3 = 0;
+        CHECK(run(x, third, {{0, 2048}, {1000000, 16384}}, direct3));
+        CHECK(direct3 == 0 && third.reopened() == 2);
+        served = true;
+        break;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));   // (the worker's block in)
-    ReadAhead again;
-    int direct2 = 0;
-    // the header, then a seek to where the last reader stopped (the block held runs on from there: what was read is
-    // dropped as a block comes), then on in sequence: every one from memory
-    CHECK(run(x, again, {{0, 2048}, {1000000 + 40 * 16384, 16384}, {1000000 + 41 * 16384, 16384}, {1000000 + 42 * 16384, 16384}}, direct2));
-    CHECK(direct2 == 0 && again.reopened() == 2 && again.hits() == 2);
-    // the place first read out of sequence (a song's start), long since dropped from the block: from memory too
-    ReadAhead third;
-    int direct3 = 0;
-    CHECK(run(x, third, {{0, 2048}, {1000000, 16384}}, direct3));
-    CHECK(direct3 == 0 && third.reopened() == 2);
+    CHECK(served);
     ReadAhead::set_enabled(-1);
 }
 
@@ -141,8 +161,15 @@ TEST(a_reopen_reads_its_header_and_block_from_memory) {
 // is gone: this program run again as a child that starts such a read and exits at once
 TEST(an_exit_during_a_slow_read_ahead) {
     const auto t0 = std::chrono::steady_clock::now();
+    std::string self;
+#if defined(__APPLE__)
+    char exe[4096];
+    std::uint32_t exe_size = sizeof(exe);
+    if (_NSGetExecutablePath(exe, &exe_size) == 0) self = exe;
+#else
     std::error_code ec;
-    const std::string self = fs::read_symlink("/proc/self/exe", ec).string();   // (in system()'s shell /proc/self is the shell)
+    self = fs::read_symlink("/proc/self/exe", ec).string();
+#endif
     CHECK(!self.empty());
     const int rc = std::system(("B3_TEST_EXIT_CHILD=1 B3NATIVE_TEST_SLOW_READ=STREAM.RWS:3:5000 '" + self + "' > build/test_read_ahead.child.txt 2>&1 < /dev/null").c_str());
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

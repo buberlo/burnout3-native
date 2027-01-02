@@ -15,6 +15,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
+
 namespace b3native::input {
 
 // the default map's scancodes are SDL's own (input_keys.h keeps SDL out of the core)
@@ -63,6 +65,23 @@ inline GamepadState gamepad_state(SDL_Gamepad* g) {
                  SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2), SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2)};
     s.right_x = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTX);
     s.right_y = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY);
+#if defined(__ANDROID__)
+    if (SDL_Joystick* j = SDL_GetGamepadJoystick(g)) {
+        const int axes = SDL_GetNumJoystickAxes(j);
+        const auto pedal = [](Sint16 axis) -> std::int16_t {
+            const int v = (int(axis) - int(SDL_JOYSTICK_AXIS_MIN)) * 32767 / 65535;
+            return std::int16_t(std::clamp(v, 0, 32767));
+        };
+        if (s.right_trigger <= 0 && axes > 6) {
+            const std::int16_t v = pedal(SDL_GetJoystickAxis(j, 6));
+            if (v > s.right_trigger) s.right_trigger = v;
+        }
+        if (s.left_trigger <= 0 && axes > 7) {
+            const std::int16_t v = pedal(SDL_GetJoystickAxis(j, 7));
+            if (v > s.left_trigger) s.left_trigger = v;
+        }
+    }
+#endif
     return s;
 }
 

@@ -549,7 +549,7 @@ $(BUILD)/test_disc_retry: tests/test_disc_retry.cpp tests/test.h src/native/disc
 	$(CXX) -Iinclude -Isrc/native $(CXXFLAGS) $< -o $@
 TESTS += $(BUILD)/test_spawn
 $(BUILD)/test_spawn: tests/test_spawn.cpp tests/test.h include/b3port/spawn.h $(B3ASSET_OBJ)
-	$(CXX) -Iinclude $(CXXFLAGS) $< $(B3ASSET_OBJ) -pthread -o $@
+	$(CXX) -Iinclude $(REQFLAGS) $(CXXFLAGS) $< $(B3ASSET_OBJ) -pthread -o $@
 TESTS += $(BUILD)/test_effect_levels
 $(BUILD)/test_effect_levels: tests/test_effect_levels.cpp tests/test.h src/b3replay/sparks.cpp src/b3replay/sparks.h src/b3replay/capture.h $(B3ASSET_OBJ) $(VU_STAMP)
 	$(CXX) -Iinclude -Isrc/b3replay -Isrc/b3gfx $(RENDER_FLAGS) $(CXXFLAGS) $(VU_DEFS) $< src/b3replay/sparks.cpp $(B3ASSET_OBJ) -o $@

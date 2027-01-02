@@ -23,10 +23,13 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #ifdef __APPLE__
+#include <TargetConditionals.h>
+#if !TARGET_OS_IPHONE
 #include <net/route.h>   // R7: the default route (sysctl NET_RT_FLAGS)
 #include <sys/sysctl.h>
 #include <cstddef>
 #include <vector>
+#endif
 #endif
 #include <netinet/in.h>
 #include <poll.h>
@@ -486,7 +489,7 @@ std::uint32_t route_gateway() {
 #ifdef _WIN32
     MIB_IPFORWARDROW row{};
     if (GetBestRoute(htonl(0x08080808u), 0, &row) == NO_ERROR && row.dwForwardNextHop) return ntohl(row.dwForwardNextHop);
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
     static_assert(sizeof(struct rt_msghdr) == darwin_route::kHdrSize, "rt_msghdr's size");
     static_assert(offsetof(struct rt_msghdr, rtm_flags) == darwin_route::kFlagsAt && offsetof(struct rt_msghdr, rtm_addrs) == darwin_route::kAddrsAt,
                   "rt_msghdr's layout");

@@ -117,6 +117,11 @@ void main() {
     } else {
         vec3 p = a.z > 2.5 ? box_down(src, v_uv, c.xy, c.zw) : a.z > 1.5 ? sharp_upscale(src, v_uv, c.zw, b.y)
                : a.z > 0.5 ? bspline(src, v_uv, c.zw) : texture(src, v_uv).rgb;
-        out_color = vec4(p * b.x, 0.0);
+        if (a.y > 0.5) {
+            vec3 g = bspline(src2, v_uv, vec2(b.z, b.w)) * b.x;
+            p = a.w > 0.5 ? p + g * (1.0 - clamp(p, vec3(0.0), vec3(1.0))) : p + g;
+            out_color = vec4(p, 1.0);
+        } else
+            out_color = vec4(p * b.x, 0.0);
     }
 }
