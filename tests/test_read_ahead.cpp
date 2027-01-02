@@ -15,6 +15,9 @@
 #include <chrono>
 #include <thread>
 #include <vector>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 namespace {
 namespace fs = std::filesystem;
@@ -141,8 +144,15 @@ TEST(a_reopen_reads_its_header_and_block_from_memory) {
 // is gone: this program run again as a child that starts such a read and exits at once
 TEST(an_exit_during_a_slow_read_ahead) {
     const auto t0 = std::chrono::steady_clock::now();
+    std::string self;
+#if defined(__APPLE__)
+    char exe[4096];
+    std::uint32_t exe_size = sizeof(exe);
+    if (_NSGetExecutablePath(exe, &exe_size) == 0) self = exe;
+#else
     std::error_code ec;
-    const std::string self = fs::read_symlink("/proc/self/exe", ec).string();   // (in system()'s shell /proc/self is the shell)
+    self = fs::read_symlink("/proc/self/exe", ec).string();
+#endif
     CHECK(!self.empty());
     const int rc = std::system(("B3_TEST_EXIT_CHILD=1 B3NATIVE_TEST_SLOW_READ=STREAM.RWS:3:5000 '" + self + "' > build/test_read_ahead.child.txt 2>&1 < /dev/null").c_str());
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

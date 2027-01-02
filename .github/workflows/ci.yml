@@ -56,10 +56,12 @@ jobs:
           clang++ --version | head -1
           gmake --version | head -1
           echo "SDL3 $(pkg-config --modversion sdl3)"
+      - name: Add loopback alias
+        run: sudo ifconfig lo0 alias 127.0.0.2 up
       - name: make mac-tests
-        run: gmake CXX=clang++ -j"$(sysctl -n hw.ncpu)" NPROC="$(sysctl -n hw.ncpu)" mac-tests
+        run: gmake CXX=clang++ CXXFLAGS="-O2 -g -std=c++20" -j"$(sysctl -n hw.ncpu)" NPROC="$(sysctl -n hw.ncpu)" mac-tests
       - name: Build launcher
-        run: gmake CXX=clang++ -j"$(sysctl -n hw.ncpu)" build/b3launcher
+        run: gmake CXX=clang++ CXXFLAGS="-O2 -g -std=c++20" -j"$(sysctl -n hw.ncpu)" build/b3launcher
       - name: Upload test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -71,6 +73,8 @@ jobs:
   ios:
     name: iOS & iPadOS (unsigned arm64)
     runs-on: macos-latest
+    needs: [macos]
+    if: ${{ !cancelled() }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
