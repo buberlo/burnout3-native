@@ -226,7 +226,7 @@ inline void apply_device_profile_file(const std::filesystem::path& path, Setting
             else if (lv == "aniso4") s.filter = Filter::kAniso4;
             else if (lv == "trilinear") s.filter = Filter::kTrilinear;
             else if (lv == "bilinear") s.filter = Filter::kBilinear;
-            else if (lv == "nearest") s.filter = Filter::kNearest;
+            else if (lv == "nearest" || lv == "point") s.filter = Filter::kPoint;
         }
     }
 }
